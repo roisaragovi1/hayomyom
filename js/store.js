@@ -1,0 +1,218 @@
+/* App data, kept in this browser (localStorage). Everything here is the owner's own: there is
+   no sample data. This file is served to anyone who has the app's address, so it holds no
+   fact about the owner: a new start has empty lists, no smoke-free date and no body numbers.
+   Those are typed into the pages and live only in the browser they were typed in. */
+(function (DL) {
+  'use strict';
+
+  const KEY = 'daily-life:v3';
+  /* Earlier versions started from sample data. Their saves are read once, then removed. */
+  const OLD_KEYS = ['daily-life:v2', 'daily-life:v1'];
+  const { dates } = DL;
+  const listeners = new Set();
+  let uid = 0;
+  const id = (prefix) => `${prefix}-${Date.now().toString(36)}-${(uid++).toString(36)}`;
+
+  const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const str = (v) => typeof v === 'string';
+  const num = (v) => Number.isFinite(v);
+  const all = (list, ok) => Array.isArray(list) && list.every(ok);
+
+  /* Category names to start from. The amounts are the owner's to set. */
+  const CATEGORIES = [
+    { id: 'rent', name: 'שכר דירה', cap: 0, fixed: true },
+    { id: 'bills', name: 'חשבונות', cap: 0, fixed: true },
+    { id: 'groceries', name: 'מצרכים', cap: 0 },
+    { id: 'eating-out', name: 'אוכל בחוץ', cap: 0 },
+    { id: 'transport', name: 'תחבורה', cap: 0 },
+    { id: 'health', name: 'בריאות', cap: 0 },
+    { id: 'other', name: 'אחר', cap: 0 },
+  ];
+
+  function fresh() {
+    return {
+      finance: {
+        budget: 0,
+        categories: CATEGORIES.map((c) => ({ ...c })),
+        bills: [],
+        goal: null,
+        transactions: [],
+      },
+      /* quitAt is '' until the owner sets it; the page asks for it. The three numbers are placeholders to start the form from. */
+      smoke: { quitAt: '', perDay: 20, packPrice: 40, packSize: 20, assumed: true },
+      missions: [],
+      /* Episodes heard to the end, newest first. */
+      podcast: { done: [] },
+      /* All null until the owner fills them in. `basis` picks the resting-energy formula: 'm' | 'f'. */
+      body: { heightCm: null, targetKg: null, age: null, basis: null, weights: [] },
+      workouts: {
+        goals: { strength: 3, run: 1 },
+        /* Per exercise family: the level reached, "right" answers in a row, and times trained. */
+        levels: {}, steady: {}, turns: {},
+        /* The workout in progress: { kind, date, items: [{ family, level, ex, effort }] } */
+        active: null,
+        sessions: [],
+      },
+      food: { entries: [] },
+      /* Steps per day: { 'YYYY-MM-DD': 8200 } */
+      steps: {},
+      /* Minutes: 10 hours of work a week, 2 hours a day for oneself. */
+      time: { goals: { workWeek: 600, meDay: 120 }, entries: [] },
+    };
+  }
+
+  /* ---------- Checking a save or a backup file ---------- */
+
+  const kinds = ['strength', 'run'];
+
+  /* A file can come from anywhere, so every part the pages read is checked before it is let in. */
+  function usable(s) {
+    if (!isObj(s) || !isObj(s.finance) || !isObj(s.smoke) || !isObj(s.workouts)) return false;
+    const f = s.finance;
+    const w = s.workouts;
+    const goalOk = f.goal == null || (isObj(f.goal) && str(f.goal.name) && num(f.goal.target) && num(f.goal.saved));
+    return num(f.budget) && goalOk
+      && all(f.categories, (c) => isObj(c) && str(c.id) && str(c.name) && num(c.cap)) && f.categories.length > 0
+      && all(f.transactions, (t) => isObj(t) && str(t.id) && str(t.date) && str(t.label) && str(t.category) && num(t.amount))
+      && all(f.bills, (b) => isObj(b) && str(b.id) && str(b.name) && num(b.amount) && num(b.day))
+      && str(s.smoke.quitAt) && num(s.smoke.perDay) && num(s.smoke.packPrice) && num(s.smoke.packSize)
+      && all(s.missions, (m) => isObj(m) && str(m.id) && str(m.date) && str(m.title))
+      && isObj(w.goals) && num(w.goals.strength) && num(w.goals.run)
+      && all(w.sessions, (x) => isObj(x) && str(x.date) && kinds.includes(x.kind))
+      && (s.podcast == null || (isObj(s.podcast) && all(s.podcast.done, (e) => isObj(e) && str(e.id) && str(e.title))))
+      && (s.body == null || (isObj(s.body) && all(s.body.weights, (x) => isObj(x) && str(x.date) && num(x.kg))))
+      && (s.food == null || (isObj(s.food) && all(s.food.entries, (e) => isObj(e) && str(e.id) && str(e.date) && str(e.name) && num(e.kcal))))
+      && (s.steps == null || (isObj(s.steps) && Object.values(s.steps).every(num)))
+      && (s.time == null || (isObj(s.time)
+        && all(s.time.entries, (e) => isObj(e) && str(e.id) && str(e.date) && ['work', 'me'].includes(e.kind) && num(e.min))));
+  }
+
+  /* Fill in whatever a checked save does not have yet, so the pages can rely on every part. */
+  function complete(s) {
+    const base = fresh();
+    ['podcast', 'body', 'food', 'steps', 'time'].forEach((part) => { if (!isObj(s[part])) s[part] = base[part]; });
+    if (s.finance.goal === undefined) s.finance.goal = null;
+    if (!num(s.body.heightCm)) s.body.heightCm = null;
+    if (!num(s.body.targetKg)) s.body.targetKg = null;
+    if (!Array.isArray(s.body.weights)) s.body.weights = [];
+    const g = s.time.goals;
+    if (!isObj(g) || !num(g.workWeek) || !num(g.meDay)) s.time.goals = base.time.goals;
+    const w = s.workouts;
+    ['levels', 'steady', 'turns'].forEach((part) => { if (!isObj(w[part])) w[part] = {}; });
+    const a = w.active;
+    const itemOk = (it) => isObj(it) && str(it.family) && num(it.level);
+    if (!(isObj(a) && kinds.includes(a.kind) && str(a.date) && all(a.items, itemOk))) w.active = null;
+    w.sessions.forEach((x) => {
+      if (!str(x.id)) x.id = id('ws');
+      x.items = Array.isArray(x.items) ? x.items.filter(itemOk) : [];
+    });
+    return s;
+  }
+
+  /* A save from before version 3. Only what the owner entered themself is carried over:
+     `sample: false` marked that, and anything else was the sample. */
+  function fromOld(old) {
+    const s = fresh();
+    if (!isObj(old)) return s;
+    if (isObj(old.smoke) && str(old.smoke.quitAt) && num(old.smoke.perDay) && num(old.smoke.packPrice) && num(old.smoke.packSize)) {
+      s.smoke = { ...s.smoke, ...old.smoke };
+    }
+    if (isObj(old.podcast) && all(old.podcast.done, (e) => isObj(e) && str(e.id) && str(e.title))) s.podcast.done = old.podcast.done;
+    if (old.sample === false) {
+      if (isObj(old.finance)) s.finance = { ...s.finance, ...old.finance };
+      if (Array.isArray(old.missions)) s.missions = old.missions;
+      const done = isObj(old.workouts) && Array.isArray(old.workouts.sessions) ? old.workouts.sessions : [];
+      s.workouts.sessions = done.filter((x) => isObj(x) && str(x.date)).map((x) => ({
+        id: str(x.id) ? x.id : id('ws'), date: x.date, kind: x.routine === 'run' ? 'run' : 'strength', items: [],
+      }));
+    }
+    return usable(s) ? complete(s) : fresh();
+  }
+
+  /* ---------- Load, save, change ---------- */
+
+  let state;
+  let firstRun = false;
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (raw) {
+        const saved = JSON.parse(raw);
+        if (usable(saved)) return complete(saved);
+        /* A save that cannot be read is left where it is; this visit starts clean without writing over it. */
+        return fresh();
+      }
+      firstRun = true;
+      for (const key of OLD_KEYS) {
+        const old = JSON.parse(localStorage.getItem(key) || 'null');
+        if (old) return fromOld(old);
+      }
+    } catch (err) {
+      /* Private mode or a broken save: start clean for this visit. */
+    }
+    return fresh();
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(state));
+    } catch (err) {
+      /* Storage unavailable: the app still works for this visit. */
+    }
+  }
+
+  state = load();
+  if (firstRun) {
+    save();
+    try { OLD_KEYS.forEach((key) => localStorage.removeItem(key)); } catch (err) { /* no storage */ }
+  }
+
+  /* `quiet` saves without redrawing: for changes that happen on their own
+     (an episode ending) while something may be half typed on another page. */
+  function change(mutator, opts) {
+    mutator(state);
+    save();
+    if (!(opts && opts.quiet)) listeners.forEach((fn) => fn(state));
+  }
+
+  /* ---------- Backup file ---------- */
+
+  const APP = 'daily-life';
+
+  DL.store = {
+    get: () => state,
+    /* Everything the app keeps, as one object to write to a file. Keys for outside services are not part of it. */
+    backup: () => ({ app: APP, format: 2, savedAt: new Date().toISOString(), state }),
+    /* The state inside a backup file's text, or a reason it cannot be used: 'not-ours' | 'broken'. */
+    readBackup(text) {
+      let file;
+      try { file = JSON.parse(text); } catch (err) { return { problem: 'not-ours' }; }
+      if (!isObj(file) || file.app !== APP || !('state' in file)) return { problem: 'not-ours' };
+      let next = file.state;
+      if (file.format === 1) {
+        if (!isObj(next) || !isObj(next.finance) || !isObj(next.smoke)) return { problem: 'broken' };
+        next = fromOld(next);
+      } else if (!usable(next)) {
+        return { problem: 'broken' };
+      }
+      const savedAt = new Date(file.savedAt);
+      return { state: next, savedAt: Number.isNaN(savedAt.getTime()) ? null : savedAt };
+    },
+    /* Put a checked backup in place of everything here. */
+    replace(next) {
+      const copy = JSON.parse(JSON.stringify(next));
+      if (!usable(copy)) return false;
+      state = complete(copy);
+      save();
+      listeners.forEach((fn) => fn(state));
+      return true;
+    },
+    id,
+    change,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+})(window.DL = window.DL || {});

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eef1f4">
+  <meta name="description" content="היומיום: כספים, ימים בלי עישון, משימות, אימונים וקלוריות במקום אחד.">
+  <meta name="robots" content="noindex, nofollow">
+  <title>היומיום</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700&family=Karantina:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body data-page="finance">
+  <a class="skip" href="#main">דילוג לתוכן</a>
+
+  <div class="app">
+    <nav class="tabs" aria-label="עמודים">
+      <p class="tabs__brand">היומיום</p>
+      <ul>
+        <li>
+          <a class="tab" href="#/finance" data-tab="finance" style="--chip: var(--stock-finance)">
+            <span class="tab__chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-finance"/></svg></span>
+            כספים
+          </a>
+        </li>
+        <li>
+          <a class="tab" href="#/smoke-free" data-tab="smoke-free" style="--chip: var(--stock-smoke)">
+            <span class="tab__chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-smoke-free"/></svg></span>
+            בלי עישון
+          </a>
+        </li>
+        <li>
+          <a class="tab" href="#/missions" data-tab="missions" style="--chip: var(--stock-missions)">
+            <span class="tab__chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-missions"/></svg></span>
+            משימות
+          </a>
+        </li>
+        <li>
+          <a class="tab" href="#/workouts" data-tab="workouts" style="--chip: var(--stock-workouts)">
+            <span class="tab__chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-workouts"/></svg></span>
+            אימונים
+          </a>
+        </li>
+        <li>
+          <a class="tab" href="#/profile" data-tab="profile" style="--chip: var(--stock-profile)">
+            <span class="tab__chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-profile"/></svg></span>
+            פרופיל
+          </a>
+        </li>
+        <li>
+          <button type="button" class="tab" id="chat-open" aria-expanded="false" aria-controls="chat" style="--chip: var(--stock-chat)">
+            <span class="tab__chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chat"/></svg></span>
+            צ׳אט
+          </button>
+        </li>
+      </ul>
+    </nav>
+
+    <div class="wrap">
+      <header class="top">
+        <h1 id="page-title" tabindex="-1">כספים</h1>
+        <p class="top__date" id="today-label"></p>
+      </header>
+      <main id="main"></main>
+    </div>
+
+    <!-- The chat with Claude: reachable from every page through the last tab. -->
+    <aside class="chat" id="chat" aria-labelledby="chat-title" hidden>
+      <header class="chat__head">
+        <h2 class="h2" id="chat-title">צ׳אט</h2>
+        <button type="button" class="link-btn" id="chat-new" hidden>שיחה חדשה</button>
+        <button type="button" class="icon-btn" id="chat-close" aria-label="סגירת הצ׳אט"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-remove"/></svg></button>
+      </header>
+      <div class="chat__body" id="chat-body"></div>
+      <form class="chat__form" id="chat-form" hidden>
+        <label class="sr-only" for="chat-input">הודעה ל-Claude</label>
+        <textarea class="input chat__input" id="chat-input" rows="1" maxlength="2000" placeholder="מה לעדכן או לבדוק?" enterkeyhint="enter"></textarea>
+        <button type="submit" class="btn chat__send" id="chat-send" aria-label="שליחה"><svg class="icon icon--dir" aria-hidden="true" focusable="false"><use href="#i-send"/></svg></button>
+      </form>
+    </aside>
+  </div>
+
+  <noscript>
+    <p class="noscript">כדי להציג את העמודים צריך להפעיל JavaScript בדפדפן.</p>
+  </noscript>
+
+  <!-- Icons: one stroke weight, drawn for this app. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-finance" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10.5h18M15.5 15h2.5"/></symbol>
+      <symbol id="i-smoke-free" viewBox="0 0 24 24"><path d="M3 14h12.5v3.5H3zM18.5 14v3.5M21 14v3.5M4.5 4.5l15 15"/></symbol>
+      <symbol id="i-missions" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 9.5h16M8 3v4M16 3v4M9 14.5l2 2 4-4"/></symbol>
+      <symbol id="i-workouts" viewBox="0 0 24 24"><path d="M6.5 8v8M3.5 10v4M17.5 8v8M20.5 10v4M6.5 12h11"/></symbol>
+      <symbol id="i-profile" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
+      <symbol id="i-remove" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5.5h16v10.5H10.5L6.5 19.5V16H4z"/><path d="M8 9.5h8M8 12.5h5"/></symbol>
+      <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3.5 8h3.5l1.5-2.5h7L17 8h3.5v11h-17z"/><circle cx="12" cy="13.2" r="3.3"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></symbol>
+    </defs>
+  </svg>
+
+  <script src="js/dates.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/training.js"></script>
+  <script src="js/logic.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/podcast.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/calendar.js"></script>
+  <script src="js/claude.js"></script>
+  <script src="js/agent.js"></script>
+  <script src="js/pages/finance.js"></script>
+  <script src="js/pages/smoke-free.js"></script>
+  <script src="js/pages/missions.js"></script>
+  <script src="js/pages/workouts.js"></script>
+  <script src="js/pages/profile.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/chat.js"></script>
+</body>
+</html>
