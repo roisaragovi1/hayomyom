@@ -58,6 +58,8 @@
       steps: {},
       /* Minutes: 10 hours of work a week, 2 hours a day for oneself. */
       time: { goals: { workWeek: 600, meDay: 120 }, entries: [] },
+      /* The hour a morning workout is offered at, when the day's first meeting leaves room for it. */
+      clocks: { morning: '06:30' },
     };
   }
 
@@ -90,7 +92,8 @@
   /* Fill in whatever a checked save does not have yet, so the pages can rely on every part. */
   function complete(s) {
     const base = fresh();
-    ['podcast', 'body', 'food', 'steps', 'time'].forEach((part) => { if (!isObj(s[part])) s[part] = base[part]; });
+    ['podcast', 'body', 'food', 'steps', 'time', 'clocks'].forEach((part) => { if (!isObj(s[part])) s[part] = base[part]; });
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s.clocks.morning)) s.clocks.morning = base.clocks.morning;
     if (s.finance.goal === undefined) s.finance.goal = null;
     if (!num(s.body.heightCm)) s.body.heightCm = null;
     if (!num(s.body.targetKg)) s.body.targetKg = null;
@@ -167,6 +170,18 @@
     save();
     try { OLD_KEYS.forEach((key) => localStorage.removeItem(key)); } catch (err) { /* no storage */ }
   }
+
+  /* Another window of the app saved (the car screen, a second tab): take its copy, so the next
+     save here does not undo it. Nothing is redrawn: something may be half typed. */
+  window.addEventListener('storage', (event) => {
+    if (event.key !== KEY || !event.newValue) return;
+    try {
+      const saved = JSON.parse(event.newValue);
+      if (usable(saved)) state = complete(saved);
+    } catch (err) {
+      /* Not a save this version can read: this window keeps its own. */
+    }
+  });
 
   /* `quiet` saves without redrawing: for changes that happen on their own
      (an episode ending) while something may be half typed on another page. */

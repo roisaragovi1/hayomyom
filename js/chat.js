@@ -7,7 +7,8 @@
 
   const panel = document.getElementById('chat');
   const opener = document.getElementById('chat-open');
-  if (!panel || !opener) return;
+  /* No chat without the app itself: when a file of the app did not arrive, nothing opens. */
+  if (!panel || !opener || !DL.app) return;
 
   const body = document.getElementById('chat-body');
   const form = document.getElementById('chat-form');

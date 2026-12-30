@@ -8,18 +8,11 @@
 
   /* restore: a backup file that was read and waits for a yes; backup: the last line said about backups.
      claude: the last line said about the Claude key: { text } | { error } | { checking: true }. */
-  const state = { all: {}, restore: null, backup: null, claude: null };
+  const state = { all: {}, restore: null, backup: null, claude: null, car: false, carNote: '', clockError: '' };
   const BACKUP_KEY = 'daily-life:backup-at';
   const MAX_FILE = 5 * 1024 * 1024;
 
   const pad = (n) => String(n).padStart(2, '0');
-  /* "12:40", or "1:02:40" */
-  const clock = (seconds) => {
-    const s = Math.max(0, Math.floor(seconds));
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    return ltr(h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`);
-  };
   const minutes = (seconds) => `${Math.max(1, Math.round(seconds / 60))} דק׳`;
 
   const parts = (c) => {
@@ -63,10 +56,6 @@
 
   /* ---------- The player ---------- */
 
-  const share = (t) => (t.length ? Math.min(1, t.position / t.length) : 0);
-  const timeText = (t) => (t.length ? `${clock(t.position)} מתוך ${clock(t.length)}` : clock(t.position));
-  const meter = (t) => ui.meter(share(t), `${Math.floor(share(t) * 100)}% מהפרק נשמעו`);
-
   function playerBody(p) {
     if (p.status === 'loading') {
       return '<p class="player__status" role="status" tabindex="-1" data-key="act-pod">רשימת הפרקים נטענת…</p>';
@@ -84,7 +73,7 @@
         <button type="button" class="btn btn--wide" data-action="pod-random" data-key="act-pod">ניגון פרק</button>`;
     }
 
-    const t = podcast.time();
+    const t = podcast.progress();
     const e = p.episode;
     /* Episodes go back years, so the date carries its year. */
     const aired = e.date ? dates.parse(e.date) : null;
@@ -107,8 +96,8 @@
     let main = 'ניגון';
     if (playing) main = 'השהיה';
     else if (t.position > 1) main = 'המשך ניגון';
-    const progress = `<div data-live="pod-meter" data-pct="${Math.floor(share(t) * 100)}">${meter(t)}</div>
-      <p class="player__time" data-live="pod-time">${timeText(t)}</p>`;
+    const progress = `<div data-live="pod-meter" data-pct="${t.pct}">${ui.meter(t.share, t.label)}</div>
+      <p class="player__time" data-live="pod-time">${t.text}</p>`;
     return `${finished}
       ${now}
       ${progress}
@@ -155,21 +144,195 @@
       <div class="row__main"><p class="row__title">${esc(m.title)}</p><p class="row__meta">${when(m.on)}</p></div>
     </li>`;
 
-  const account = () => ui.section({
-    title: 'חשבון',
-    body: `<dl>
+  /* ---------- The calendar: every meeting ahead, and hours offered around them ---------- */
+
+  const EVENTS_SHOWN = 8;
+  /* A morning workout: an hour, ending half an hour before the day's first meeting, never before five. */
+  const WORKOUT_MIN = 60;
+  const GAP_MIN = 30;
+  const EARLIEST = 5 * 60;
+  const DAYS_AHEAD = 3;
+  const WORKOUT = 'אימון בוקר';
+
+  const toMin = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+  const toClock = (min) => `${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
+  const hours = (e) => (e.allDay ? 'כל היום' : ltr(e.until ? `${e.time}–${e.until}` : e.time));
+
+  function dayLabel(iso) {
+    const d = dates.parse(iso);
+    const away = dates.diffDays(dates.today(), d);
+    const name = `${dates.weekdayLong(d)}, ${dates.dayMonth(d)}`;
+    if (away === 0) return `היום, ${name}`;
+    return away === 1 ? `מחר, ${name}` : name;
+  }
+
+  const calendarError = (c) => (c.status === 'failed'
+    ? `<p class="error" role="alert">${ui.icon('alert')}<span>${esc(DL.calendar.explain(c.problem))}</span></p>`
+    : '');
+
+  function meetings() {
+    const c = DL.calendar.info();
+    let aside = '';
+    let body;
+    if (!c.configured || !c.onWeb) {
+      body = '<p class="empty">היומן זמין רק כשהאפליקציה נפתחת מכתובת האינטרנט שלה.</p>';
+    } else if (c.status === 'working') {
+      body = `<p class="section__intro" role="status" tabindex="-1" data-key="act-cal">${c.connected ? 'היומן מתרענן…' : 'מתחבר ליומן. Google פותח חלון משלו לאישור.'}</p>`;
+    } else if (!c.connected) {
+      body = `<p class="section__intro">הפגישות מיומן Google יופיעו כאן, לקריאה בלבד, ולפיהן תוצע שעה לאימון בוקר.</p>
+        ${calendarError(c)}
+        <div class="btn-row">
+          <button type="button" class="btn btn--quiet" data-action="cal-connect" data-key="act-cal">חיבור יומן Google</button>
+        </div>`;
+    } else {
+      const all = DL.calendar.upcoming();
+      const shown = state.all.meetings ? all : all.slice(0, EVENTS_SHOWN);
+      aside = all.length ? plural(all.length, 'פגישה אחת', 'פגישות') : '';
+      let list = '';
+      let last = '';
+      shown.forEach((e) => {
+        if (e.date !== last) {
+          list += `${last ? '</ul>' : ''}<p class="group-label">${esc(dayLabel(e.date))}</p><ul>`;
+          last = e.date;
+        }
+        list += `<li class="row"><div class="row__main"><p class="row__title">${esc(e.title)}</p></div><p class="row__value">${hours(e)}</p></li>`;
+      });
+      if (last) list += '</ul>';
+      body = all.length ? list : `<p class="empty">אין פגישות ביומן עד סוף ${esc(dates.month(c.span.last))}.</p>`;
+      if (all.length > EVENTS_SHOWN) {
+        body += `<p class="group-label"><button type="button" class="link-btn" data-action="toggle-all" data-list="meetings" data-key="act-all-meetings">${
+          state.all.meetings ? 'הצגת פחות' : `הצגת כל ה-${all.length}`}</button></p>`;
+      }
+      body += `<p class="section__intro">מיומן Google, לקריאה בלבד, עד סוף ${esc(dates.month(c.span.last))}. עודכן ${esc(dates.relative(c.at))}, ${esc(ltr(dates.time(c.at)))}.</p>
+        ${calendarError(c)}
+        <div class="btn-row">
+          <button type="button" class="btn btn--quiet" data-action="cal-refresh" data-key="act-cal">רענון היומן</button>
+        </div>`;
+    }
+    return ui.section({ title: 'היומן שלי', aside, body, id: 'meetings' });
+  }
+
+  /* Opens Google Calendar with the event filled in; saving it there is the owner's own press.
+     The app itself only reads the calendar. */
+  function calendarLink(day, at) {
+    const point = (min) => `${dates.iso(day).replace(/-/g, '')}T${toClock(min).replace(':', '')}00`;
+    /* Times with no zone: Google Calendar reads them in the calendar's own time zone. */
+    const query = new URLSearchParams({
+      action: 'TEMPLATE',
+      text: WORKOUT,
+      dates: `${point(at)}/${point(at + WORKOUT_MIN)}`,
+    });
+    return `https://calendar.google.com/calendar/render?${query}`;
+  }
+
+  function clockRow(day) {
+    const iso = dates.iso(day);
+    const timed = DL.calendar.on(iso).filter((e) => !e.allDay);
+    const set = timed.find((e) => /אימון|ריצה/.test(e.title));
+    const first = timed.find((e) => e !== set);
+    const wanted = toMin(DL.store.get().clocks.morning);
+    const at = first ? Math.min(wanted, toMin(first.time) - WORKOUT_MIN - GAP_MIN) : wanted;
+    const when = esc(dates.relative(day));
+    const meeting = first ? `הפגישה הראשונה ב-${ltr(first.time)}` : 'אין פגישות ביום הזה';
+    if (set) {
+      return `<li class="row row--actions">
+        <div class="row__main"><p class="row__title">${WORKOUT}</p><p class="row__meta">${when} · ${esc(set.title)}</p></div>
+        <p class="row__value">${ltr(set.time)}</p><p class="row__status">ביומן</p>
+      </li>`;
+    }
+    if (at < EARLIEST) {
+      return `<li class="row">
+        <div class="row__main"><p class="row__title">${WORKOUT}</p><p class="row__meta">${when} · ${meeting}, ואין לפניה שעה לאימון.</p></div>
+      </li>`;
+    }
+    return `<li class="row row--actions">
+      <div class="row__main"><p class="row__title">${WORKOUT}</p><p class="row__meta">${when} · ${meeting}${at < wanted ? ', ולכן מוקדם יותר' : ''}</p></div>
+      <p class="row__value">${ltr(toClock(at))}</p>
+      <a class="btn btn--quiet btn--small" href="${esc(calendarLink(day, at))}" target="_blank" rel="noopener" data-key="act-clock-${iso}">קביעה ביומן</a>
+    </li>`;
+  }
+
+  function clocks() {
+    if (!DL.calendar.info().connected) return '';
+    const rows = Array.from({ length: DAYS_AHEAD }, (_, i) => clockRow(dates.addDays(dates.today(), i + 1))).join('');
+    return ui.section({
+      title: 'שעונים',
+      id: 'clocks',
+      body: `<p class="section__intro">שעה לאימון בוקר בכל אחד משלושת הימים הבאים, לפני הפגישה הראשונה של היום. ״קביעה ביומן״ פותחת את יומן Google עם האירוע מוכן, ושם שומרים אותו. ההתראה מגיעה מהיומן: דף אינטרנט לא יכול לכוון את השעון המעורר של הטלפון.</p>
+        <ul>${rows}</ul>
+        ${ui.error(state.clockError)}
+        <form class="inline-form inline-form--one" data-form="clock" novalidate>
+          ${ui.field({ bad: state.clockError ? 'f-morning' : '', label: 'השעה הרצויה לאימון בוקר', name: 'morning', type: 'time', value: DL.store.get().clocks.morning, attrs: 'required' })}
+          <button type="submit" class="btn btn--quiet" data-key="act-clock">שמירה</button>
+        </form>`,
+    });
+  }
+
+  /* ---------- In the car ---------- */
+
+  /* The car screen's full address, read from where the app is served and never written down here. */
+  const carAddress = () => new URL(DL.lock.car, location.href).href;
+
+  function car() {
+    const steps = state.car
+      ? `<p class="section__intro" tabindex="-1" data-key="car-steps">Galaxy לא מאפשר לאפליקציה ליצור שגרה בעצמה, ולכן יוצרים אותה פעם אחת ביד, בטלפון. שמות התפריטים יכולים להיות מעט שונים בין גרסאות.</p>
+        <ol class="steps">
+          <li><span>פותחים את מצב הרכב בטלפון ומתקינים אותו: בתפריט של הדפדפן (שלוש הנקודות) בוחרים בהוספה למסך הבית ומאשרים התקנה. במסך הבית נוספת אפליקציה בשם ״פודקאסט ברכב״.</span></li>
+          <li><span>בהגדרות של הטלפון פותחים את ״מצבים ושגרות״, עוברים ל״שגרות״ ומוסיפים שגרה חדשה.</span></li>
+          <li><span>בתנאי בוחרים <bdi lang="en">Android Auto</bdi>, מתוך המכשירים המחוברים.</span></li>
+          <li><span>בפעולה בוחרים פתיחת אפליקציה, ואז את ״פודקאסט ברכב״. שומרים.</span></li>
+        </ol>
+        <p class="section__intro">מאז, בכל חיבור ל-Android Auto הטלפון פותח את מצב הרכב והפרק מתחיל. זה קורה רק כשהטלפון פתוח: טלפון נעול לא פותח אפליקציות.</p>
+        <p class="section__intro">אם הפרק לא מתחיל בלי הקשה, יש דרך נוספת: התוסף <bdi lang="en">Routines+</bdi> של Samsung (מתוך <bdi lang="en">Good Lock</bdi>) מוסיף לשגרות פעולה שפותחת אתר. מדביקים בה את הכתובת של מצב הרכב:</p>
+        <p class="address"><bdi dir="ltr">${esc(carAddress())}</bdi></p>
+        ${state.carNote ? `<p class="notice" role="status" tabindex="-1" data-key="note-car"><span>${esc(state.carNote)}</span></p>` : ''}
+        <div class="btn-row">
+          <button type="button" class="btn btn--quiet" data-action="car-copy" data-key="act-car-copy">העתקת הכתובת</button>
+        </div>`
+      : '';
+    return ui.section({
+      title: 'ברכב',
+      id: 'car',
+      body: `<p class="section__intro">מצב רכב הוא מסך נפרד שמציג רק את הפודקאסט, בכפתורים גדולים, ומתחיל לנגן כשהוא נפתח. הוא נפתח גם כשהאפליקציה נעולה.</p>
+        <div class="btn-row">
+          <a class="btn btn--quiet" href="${DL.lock.car}" data-key="act-drive-open">פתיחת מצב רכב</a>
+          <button type="button" class="btn btn--quiet" data-action="car-steps" data-key="act-car" aria-expanded="${state.car ? 'true' : 'false'}">${state.car ? 'הסתרת ההוראות' : 'שגרה ל-Android Auto'}</button>
+        </div>
+        ${steps}`,
+    });
+  }
+
+  /* ---------- Who gets in ---------- */
+
+  function account() {
+    const who = DL.lock.info();
+    const device = Boolean(who && who.device);
+    const name = who && who.email ? `חשבון Google <bdi dir="ltr">${esc(who.email)}</bdi>. ` : '';
+    const how = device
+      ? 'במכשיר הזה האפליקציה נפתחת בטביעת אצבע או בנעילת המסך, וננעלת אחרי חמש דקות מחוץ למסך.'
+      : 'במכשיר הזה אין טביעת אצבע שהדפדפן יכול לבקש, ולכן הכניסה היא עם Google, ושוב אחרי חמש דקות מחוץ למסך.';
+    return ui.section({
+      title: 'חשבון',
+      body: `<dl>
         <div class="row">
-          <dt class="row__main"><p class="row__title">כניסה לחשבון</p><p class="row__meta">כדי שרק חשבון אחד יוכל להיכנס, האפליקציה צריכה לעלות לרשת עם שירות הזדהות.</p></dt>
-          <dd class="row__status">עוד לא פעילה</dd>
+          <dt class="row__main"><p class="row__title">כניסה</p><p class="row__meta">${name}${how}</p></dt>
+          <dd class="row__status">${device ? 'טביעת אצבע' : 'Google'}</dd>
         </div>
         <div class="row">
-          <dt class="row__main"><p class="row__title">הנתונים</p><p class="row__meta">נשמרים בדפדפן הזה בלבד. בין מכשירים הם עוברים רק דרך קובץ גיבוי.</p></dt>
+          <dt class="row__main"><p class="row__title">הנתונים</p><p class="row__meta">נשמרים בדפדפן הזה בלבד, בלי הצפנה: הנעילה סוגרת את העמודים, לא את הקובץ שבדפדפן. בין מכשירים הם עוברים רק דרך קובץ גיבוי.</p></dt>
           <dd class="row__status">במכשיר הזה</dd>
         </div>
-      </dl>`,
-  });
+      </dl>
+      <div class="btn-row">
+        <button type="button" class="btn btn--quiet" data-action="lock-now" data-key="act-lock">נעילה עכשיו</button>
+      </div>`,
+    });
+  }
 
   /* ---------- Claude: the key that runs the chat and the meal photos ---------- */
+
+  /* Where the owner creates the key: the Claude Console's own page for API keys. */
+  const CONSOLE_KEYS = 'https://platform.claude.com/keys/api-keys';
 
   function claudeSection() {
     const connected = DL.claude.hasKey();
@@ -188,16 +351,29 @@
           <button type="button" class="btn btn--quiet" data-action="claude-check" data-key="act-claude">בדיקת החיבור</button>
           <button type="button" class="btn btn--quiet" data-action="claude-forget" data-key="act-claude-off">ניתוק ומחיקת המפתח</button>
         </div>`
-      : `${line}
+      /* Not connected yet: where a key comes from, step by step, then the place to paste it. */
+      : `<ol class="steps">
+          <li><span>פותחים את <bdi lang="en">Claude Console</bdi> ונכנסים לחשבון, או יוצרים אחד. זה חשבון נפרד מהמנוי של Claude, והשימוש בו מחויב לפי שימוש.</span></li>
+          <li><span>בעמוד <bdi lang="en">API keys</bdi> לוחצים על <bdi lang="en">Create key</bdi>. אם מוצעות דרכי חיבור אחרות, בוחרים <bdi lang="en">Somewhere else</bdi>. נותנים למפתח שם ויוצרים אותו.</span></li>
+          <li><span>מעתיקים את המפתח (הוא מוצג פעם אחת בלבד), מדביקים אותו בשדה שכאן ולוחצים ״חיבור״.</span></li>
+        </ol>
+        <div class="btn-row">
+          <a class="btn btn--quiet" href="${CONSOLE_KEYS}" target="_blank" rel="noopener" data-key="act-claude-console">פתיחת <bdi lang="en">Claude Console</bdi></a>
+        </div>
+        ${line}
         <form class="inline-form inline-form--one" data-form="claude" novalidate>
           ${ui.field({ label: 'מפתח API של Claude', name: 'claudeKey', type: 'password', value: '', attrs: 'autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" required' })}
           <button type="submit" class="btn btn--quiet" data-key="act-claude">חיבור</button>
         </form>`;
+    const intro = connected
+      ? 'Claude מפעיל את הצ׳אט שבכל עמוד ואת חישוב הקלוריות מתמונה.'
+      : 'Claude מפעיל את הצ׳אט שבכל עמוד ואת חישוב הקלוריות מתמונה. כדי לחבר אותו צריך מפתח API. יוצרים אותו ב-Claude Console, בשלושה צעדים:';
     return ui.section({
       title: 'Claude',
       aside: connected ? 'מחובר' : 'לא מחובר',
       id: 'claude',
-      body: `<p class="section__intro">Claude מפעיל את הצ׳אט שבכל עמוד ואת חישוב הקלוריות מתמונה. החיבור נעשה עם מפתח API מהחשבון שלך ב-Claude Console. המפתח נשמר רק בדפדפן הזה ולא נכנס לקובץ הגיבוי. מה שנכתב בצ׳אט, הנתונים שהצ׳אט קורא ותמונות הארוחות נשלחים ל-Anthropic, והשימוש מחויב בחשבון ה-API שלך.</p>${body}`,
+      body: `<p class="section__intro">${intro}</p>${body}
+        <p class="section__intro">המפתח נשמר רק בדפדפן הזה, ולכן בכל מכשיר מדביקים אותו מחדש. הוא לא נכנס לקובץ הגיבוי. מה שנכתב בצ׳אט, הנתונים שהצ׳אט קורא ותמונות הארוחות נשלחים ל-Anthropic, והשימוש מחויב בחשבון ה-API שלך.</p>`,
     });
   }
 
@@ -301,6 +477,8 @@
         ${player()}
       </div>
       <div class="page__lists">
+        ${meetings()}
+        ${clocks()}
         ${list({
           key: 'episodes', title: 'פרקים שהושלמו', items: profile.doneEpisodes(), row: episodeRow,
           empty: 'עוד אין פרקים ברשימה. פרק נכנס לכאן כשהוא נשמע עד הסוף.',
@@ -313,6 +491,7 @@
           key: 'missions', title: 'משימות שבוצעו', items: profile.doneMissions(), row: missionRow,
           empty: 'עוד אין משימות שבוצעו. הן מסומנות בעמוד משימות.',
         })}
+        ${car()}
         ${claudeSection()}
         ${backup()}
         ${account()}
@@ -344,6 +523,33 @@
       state.all[data.list] = !state.all[data.list];
       DL.app.render();
     },
+    'cal-connect'() {
+      DL.app.focus('act-cal');
+      DL.calendar.connect();
+    },
+    'cal-refresh'() {
+      DL.app.focus('act-cal');
+      DL.calendar.refresh();
+    },
+    'car-steps'() {
+      state.car = !state.car;
+      state.carNote = '';
+      DL.app.focus(state.car ? 'car-steps' : 'act-car');
+      DL.app.render();
+    },
+    'car-copy'() {
+      const done = (text) => {
+        state.carNote = text;
+        if (document.body.dataset.page !== 'profile') return;
+        DL.app.focus('note-car');
+        DL.app.render();
+      };
+      const copy = navigator.clipboard && navigator.clipboard.writeText
+        ? navigator.clipboard.writeText(carAddress())
+        : Promise.reject(new Error('clipboard'));
+      copy.then(() => done('הכתובת הועתקה.'), () => done('ההעתקה לא הצליחה. אפשר לסמן את הכתובת ולהעתיק אותה ביד.'));
+    },
+    'lock-now'() { DL.lock.shut(); },
     'backup-save'() {
       const file = DL.store.backup();
       const name = `daily-life-backup-${dates.iso(dates.today())}.json`;
@@ -393,11 +599,23 @@
   };
 
   const forms = {
+    clock(fd) {
+      const value = String(fd.get('morning') || '');
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+        state.clockError = 'יש לבחור שעה לאימון הבוקר.';
+        DL.app.focus('f-morning');
+        DL.app.render();
+        return;
+      }
+      state.clockError = '';
+      DL.app.focus('act-clock');
+      DL.store.change((s) => { s.clocks.morning = value; });
+    },
     /* The key is typed here by its owner. It goes to its own place in this browser, never into the app's data. */
     claude(fd) {
       const key = String(fd.get('claudeKey') || '').trim();
       if (!/^sk-ant-[\w-]{20,}$/.test(key)) {
-        state.claude = { error: 'זה לא נראה כמו מפתח API של Claude: מפתח כזה מתחיל ב-sk-ant-.' };
+        state.claude = { error: `זה לא נראה כמו מפתח API של Claude: מפתח כזה מתחיל ב-${ltr('sk-ant-')}.` };
         DL.app.focus('f-claudeKey');
         DL.app.render();
         return;
@@ -416,14 +634,13 @@
   /* Once a second: move the time and the bar without redrawing the page. */
   function tick(root) {
     if (!podcast.state().episode) return;
-    const t = podcast.time();
+    const t = podcast.progress();
     const time = root.querySelector('[data-live="pod-time"]');
-    if (time && time.textContent !== timeText(t)) time.textContent = timeText(t);
+    if (time && time.textContent !== t.text) time.textContent = t.text;
     const bar = root.querySelector('[data-live="pod-meter"]');
-    const pct = String(Math.floor(share(t) * 100));
-    if (bar && bar.dataset.pct !== pct) {
-      bar.dataset.pct = pct;
-      bar.innerHTML = meter(t);
+    if (bar && bar.dataset.pct !== String(t.pct)) {
+      bar.dataset.pct = String(t.pct);
+      bar.innerHTML = ui.meter(t.share, t.label);
     }
   }
 
@@ -439,6 +656,18 @@
       state.restore = null;
       state.backup = null;
       state.claude = null;
+      state.carNote = '';
+      state.clockError = '';
+      /* Sent here by the gate's "to the instructions": the car section opens with its steps, in view. */
+      state.car = DL.lock.takeCar();
+      if (state.car) {
+        setTimeout(() => {
+          const section = document.getElementById('car');
+          if (section) section.scrollIntoView();
+        }, 0);
+      }
+      /* Google's script is fetched ahead of a tap on "connect", so its window is not refused as a pop-up. */
+      if (!DL.calendar.info().connected) DL.calendar.prepare();
     },
   };
 })(window.DL = window.DL || {});

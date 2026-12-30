@@ -3,11 +3,30 @@
 (function (DL) {
   'use strict';
 
-  const ROUTES = ['finance', 'smoke-free', 'missions', 'workouts', 'profile'];
+  /* A document that holds one screen only (the car screen, drive/index.html) names it on its body. */
+  const ONLY = document.body.dataset.only || '';
+  const ROUTES = ONLY ? [ONLY] : ['finance', 'smoke-free', 'missions', 'workouts', 'profile'];
   const main = document.getElementById('main');
   const title = document.getElementById('page-title');
   const todayLabel = document.getElementById('today-label');
   const tabs = Array.from(document.querySelectorAll('.tab'));
+  /* The door (lock.js). The car screen has none. */
+  const lock = DL.lock;
+
+  /* Every file of the app has to have arrived. With one missing (a dropped connection) the app
+     says so and stays shut: it never opens half drawn, and never without its door. */
+  const whole = Boolean(DL.store && DL.dates && DL.pages && (ONLY || lock) && ROUTES.every((id) => DL.pages[id]));
+  if (!whole) {
+    document.body.classList.add('is-broken');
+    document.title = 'היומיום';
+    title.textContent = 'היומיום';
+    main.innerHTML = `<div class="page"><div class="page__card">
+        <p class="error" role="alert"><span>האפליקציה לא נטענה עד הסוף. כדאי לבדוק את החיבור לאינטרנט ולטעון מחדש.</span></p>
+        <button type="button" class="btn btn--wide" id="load-again">טעינה מחדש</button>
+      </div></div>`;
+    document.getElementById('load-again').addEventListener('click', () => location.reload());
+    return;
+  }
 
   let current = null;
   let timer = null;
@@ -36,6 +55,8 @@
   }
 
   function render() {
+    /* Nothing is drawn while the app is shut. */
+    if (!current) return;
     const page = DL.pages[current];
     const active = document.activeElement;
     const keepKey = active && main.contains(active) ? active.getAttribute('data-key') : null;
@@ -57,7 +78,7 @@
     document.body.dataset.page = id;
     document.title = `${page.title} · היומיום`;
     title.textContent = page.title;
-    todayLabel.textContent = DL.dates.short(DL.dates.today());
+    if (todayLabel) todayLabel.textContent = DL.dates.short(DL.dates.today());
     tabs.forEach((tab) => {
       if (tab.dataset.tab === id) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
@@ -72,13 +93,29 @@
     timer = page.tick ? setInterval(() => page.tick(main), 1000) : null;
   }
 
+  /* While the app is shut the pages are not drawn at all: the gate stands in their place. */
+  function go(moveFocus) {
+    const id = routeFromHash();
+    if (lock && lock.covered()) {
+      current = null;
+      clearInterval(timer);
+      timer = null;
+      main.innerHTML = '';
+      document.title = 'היומיום';
+      return;
+    }
+    /* Already on that page (the address changed its spelling, not its page): only a fresh draw. */
+    if (id === current) render();
+    else show(id, moveFocus);
+  }
+
   function context(el, event) {
     return { el, event, data: el.dataset };
   }
 
   main.addEventListener('click', (event) => {
     const el = event.target.closest('[data-action]');
-    if (!el || !main.contains(el) || el.disabled) return;
+    if (!el || !main.contains(el) || el.disabled || !current) return;
     const handler = DL.pages[current].actions && DL.pages[current].actions[el.dataset.action];
     if (handler) handler(context(el, event));
   });
@@ -115,14 +152,13 @@
   };
 
   DL.store.subscribe(() => render());
-  window.addEventListener('hashchange', () => show(routeFromHash(), true));
-  show(routeFromHash(), false);
-
-  /* Opened with ?play=1 (a shortcut, or a phone routine): go to the player and start.
-     Whether sound starts without a tap is the browser's decision; if it refuses,
-     the player says so and one tap starts it. */
-  if (new URLSearchParams(location.search).get('play') === '1') {
-    if (current !== 'profile') location.hash = '#/profile';
-    DL.podcast.auto();
+  window.addEventListener('hashchange', () => go(true));
+  /* The door opened or shut: draw the page that the address names, or clear it away. */
+  if (lock) {
+    lock.subscribe((opened) => {
+      if (!opened && DL.chat) DL.chat.close(false);
+      go(opened);
+    });
   }
+  go(false);
 })(window.DL = window.DL || {});

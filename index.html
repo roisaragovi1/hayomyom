@@ -4,9 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#eef1f4">
+  <meta name="color-scheme" content="only light">
   <meta name="description" content="היומיום: כספים, ימים בלי עישון, משימות, אימונים וקלוריות במקום אחד.">
   <meta name="robots" content="noindex, nofollow">
   <title>היומיום</title>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700&family=Karantina:wght@400;700&display=swap" rel="stylesheet">
@@ -14,6 +17,9 @@
 </head>
 <body data-page="finance">
   <a class="skip" href="#main">דילוג לתוכן</a>
+
+  <!-- The gate: stands in place of the pages until the owner gets through it (js/lock.js). -->
+  <section class="gate" id="gate" aria-labelledby="gate-lead" hidden></section>
 
   <div class="app">
     <nav class="tabs" aria-label="עמודים">
@@ -113,6 +119,7 @@
   <script src="js/ui.js"></script>
   <script src="js/podcast.js"></script>
   <script src="js/config.js"></script>
+  <script src="js/lock.js"></script>
   <script src="js/calendar.js"></script>
   <script src="js/claude.js"></script>
   <script src="js/agent.js"></script>

@@ -11,7 +11,6 @@
   const KEY = 'daily-life:calendar';
   /* The narrowest permission that can list events: see them, change nothing. */
   const SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly';
-  const GOOGLE = 'https://accounts.google.com/gsi/client';
   const API = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
   const MAX_PAGES = 6;
   const MAX_SPAN = 62; /* the most days one all-day event is spread over here */
@@ -19,7 +18,6 @@
   /* status: idle | working | failed.  problem: denied | blocked | load | read */
   const state = { status: 'idle', problem: '' };
   let pass = null; /* { value, until } */
-  let loading = null;
   let cache = null; /* { at, events } */
   try { cache = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (err) { /* no storage */ }
   if (!cache || !Array.isArray(cache.events)) cache = null;
@@ -28,31 +26,19 @@
   const onWeb = () => location.protocol === 'http:' || location.protocol === 'https:';
   const google = () => window.google && window.google.accounts && window.google.accounts.oauth2;
 
+  /* The two pages that show the calendar: Missions, and the profile's own list of meetings. */
   function changed() {
-    if (document.body.dataset.page === 'missions' && DL.app) DL.app.render();
+    if (['missions', 'profile'].includes(document.body.dataset.page) && DL.app) DL.app.render();
   }
 
-  /* Google's own sign-in script, fetched only when the connection is set up. */
-  function loadGoogle() {
-    if (google()) return Promise.resolve();
-    if (!loading) {
-      loading = new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = GOOGLE;
-        script.async = true;
-        script.onload = () => (google() ? resolve() : reject(new Error('load')));
-        script.onerror = () => {
-          loading = null;
-          reject(new Error('load'));
-        };
-        document.head.appendChild(script);
-      });
-    }
-    return loading;
-  }
+  /* Google's own sign-in script, the one the gate uses (lock.js). */
+  const loadGoogle = () => DL.googleScript();
 
-  /* Google shows its own window: the first time to ask for approval, after that only briefly. */
+  /* Google shows its own window: the first time to ask for approval, after that only briefly.
+     Signing in at the gate already brought a pass that can read the calendar; while it lasts no window is needed. */
   function askPass() {
+    const signedIn = DL.googlePass;
+    if (!pass && signedIn && signedIn.until > Date.now() + 60000) pass = signedIn;
     if (pass && pass.until > Date.now() + 60000) return Promise.resolve(pass.value);
     return new Promise((resolve, reject) => {
       const client = google().initTokenClient({
@@ -98,6 +84,7 @@
       const res = await fetch(`${API}?${query}`, { headers: { Authorization: `Bearer ${value}` } });
       if (res.status === 401 || res.status === 403) {
         pass = null;
+        DL.googlePass = null;
         throw new Error('denied');
       }
       if (!res.ok) throw new Error('read');
@@ -158,6 +145,7 @@
       try { google().revoke(pass.value, () => {}); } catch (err) { /* nothing to hand back */ }
     }
     pass = null;
+    DL.googlePass = null;
     cache = null;
     state.status = 'idle';
     state.problem = '';
@@ -171,7 +159,16 @@
     return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
   };
 
+  const PROBLEMS = {
+    denied: 'החיבור לא הושלם: החלון של Google נסגר, או שהגישה ליומן לא אושרה.',
+    blocked: 'הדפדפן חסם את החלון של Google. צריך לאפשר חלונות קופצים לכתובת הזאת, ואז לנסות שוב.',
+    load: 'אין גישה ל-Google כרגע. כדאי לבדוק את החיבור לרשת ולנסות שוב.',
+    read: 'קריאת היומן נכשלה. אפשר לנסות שוב.',
+  };
+
   DL.calendar = {
+    /* What went wrong, in the words both calendar sections show. */
+    explain: (problem) => PROBLEMS[problem] || PROBLEMS.read,
     info: () => ({
       configured: Boolean(clientId()),
       onWeb: onWeb(),
@@ -191,6 +188,13 @@
     refresh: sync,
     disconnect,
     on: (iso) => (cache ? cache.events.filter((e) => e.date === iso).sort(inOrder) : []),
+    /* Everything from today on, day by day, as far ahead as was read. */
+    upcoming() {
+      if (!cache) return [];
+      const today = dates.iso(dates.today());
+      return cache.events.filter((e) => e.date >= today)
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : inOrder(a, b)));
+    },
     count: (iso) => (cache ? cache.events.reduce((n, e) => n + (e.date === iso ? 1 : 0), 0) : 0),
   };
 })(window.DL = window.DL || {});

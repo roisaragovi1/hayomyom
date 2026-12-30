@@ -273,17 +273,10 @@
 
   /* ---------- Google Calendar: status and its one control ---------- */
 
-  const CAL_PROBLEMS = {
-    denied: 'החיבור לא הושלם: החלון של Google נסגר, או שהגישה ליומן לא אושרה.',
-    blocked: 'הדפדפן חסם את החלון של Google. צריך לאפשר חלונות קופצים לכתובת הזאת, ואז לנסות שוב.',
-    load: 'אין גישה ל-Google כרגע. כדאי לבדוק את החיבור לרשת ולנסות שוב.',
-    read: 'קריאת היומן נכשלה. אפשר לנסות שוב.',
-  };
-
   function calendarSection() {
     const c = cal().info();
     const failed = c.status === 'failed'
-      ? `<p class="error" role="alert">${ui.icon('alert')}<span>${esc(CAL_PROBLEMS[c.problem] || CAL_PROBLEMS.read)}</span></p>`
+      ? `<p class="error" role="alert">${ui.icon('alert')}<span>${esc(cal().explain(c.problem))}</span></p>`
       : '';
     let aside = 'לא מחובר';
     let body;

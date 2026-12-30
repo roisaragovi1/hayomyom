@@ -28,9 +28,9 @@
   let seekTo = 0;
   let lastSave = 0;
 
-  /* Redraw only when the player is on screen: another page may have something half typed. */
+  /* Redraw only when the player is on screen (the profile, or the car screen): another page may have something half typed. */
   function changed() {
-    if (DL.app && document.body.dataset.page === 'profile') DL.app.render();
+    if (DL.app && ['profile', 'drive'].includes(document.body.dataset.page)) DL.app.render();
   }
 
   function remember() {
@@ -195,6 +195,22 @@
     else playRandom();
   }
 
+  /* The same, for a screen that starts the sound by being opened: it never pauses what already plays. */
+  function start() {
+    if (state.status === 'playing' || state.status === 'loading' || !audio.paused) return;
+    if (state.status === 'failed' && state.episode) retry();
+    else auto();
+  }
+
+  const pad = (n) => String(n).padStart(2, '0');
+  /* "12:40", or "1:02:40" */
+  const clock = (seconds) => {
+    const s = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return DL.ltr(h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`);
+  };
+
   function finish() {
     const episode = state.episode;
     if (!episode) return;
@@ -276,6 +292,18 @@
         ? audio.duration : (state.episode && state.episode.seconds) || 0;
       return { position: state.position, length };
     },
-    playRandom, toggle, retry, back, auto,
+    /* The same place as words and as a share of the episode: what both players show. */
+    progress() {
+      const t = DL.podcast.time();
+      const share = t.length ? Math.min(1, t.position / t.length) : 0;
+      return {
+        ...t,
+        share,
+        pct: Math.floor(share * 100),
+        text: t.length ? `${clock(t.position)} מתוך ${clock(t.length)}` : clock(t.position),
+        label: `${Math.floor(share * 100)}% מהפרק נשמעו`,
+      };
+    },
+    playRandom, toggle, retry, back, auto, start,
   };
 })(window.DL = window.DL || {});
