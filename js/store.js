@@ -20,14 +20,21 @@
 
   /* Category names to start from. The amounts are the owner's to set. */
   const CATEGORIES = [
-    { id: 'rent', name: 'שכר דירה', cap: 0, fixed: true },
-    { id: 'bills', name: 'חשבונות', cap: 0, fixed: true },
+    { id: 'subscriptions', name: 'מנויים', cap: 0, fixed: true },
+    { id: 'loans', name: 'הלוואות', cap: 0, fixed: true },
     { id: 'groceries', name: 'מצרכים', cap: 0 },
     { id: 'eating-out', name: 'אוכל בחוץ', cap: 0 },
-    { id: 'transport', name: 'תחבורה', cap: 0 },
+    { id: 'car', name: 'רכב ודלק', cap: 0 },
     { id: 'health', name: 'בריאות', cap: 0 },
     { id: 'other', name: 'אחר', cap: 0 },
   ];
+  /* The list an earlier version started from. A copy that still holds it exactly, with no budget and
+     no amounts set, was never arranged by its owner and moves to the list above; any other keeps its own. */
+  const FIRST_CATEGORIES = [
+    ['rent', 'שכר דירה'], ['bills', 'חשבונות'], ['groceries', 'מצרכים'], ['eating-out', 'אוכל בחוץ'],
+    ['transport', 'תחבורה'], ['health', 'בריאות'], ['other', 'אחר'],
+  ];
+  const MOVED = { transport: 'car' };
 
   function fresh() {
     return {
@@ -122,6 +129,19 @@
       m.eventId = str(m.eventId) ? m.eventId.slice(0, 200) : '';
     });
     if (s.finance.goal === undefined) s.finance.goal = null;
+    const f = s.finance;
+    const untouched = f.budget === 0 && f.categories.length === FIRST_CATEGORIES.length
+      && f.categories.every((c, i) => c.id === FIRST_CATEGORIES[i][0] && c.name === FIRST_CATEGORIES[i][1] && c.cap === 0);
+    if (untouched) {
+      const kept = CATEGORIES.map((c) => c.id);
+      /* Spending keeps its place where the new list has one for it, and goes to Other where it does not. */
+      f.transactions.forEach((t) => {
+        if (!(t.amount > 0)) return;
+        if (MOVED[t.category]) t.category = MOVED[t.category];
+        else if (!kept.includes(t.category)) t.category = 'other';
+      });
+      f.categories = CATEGORIES.map((c) => ({ ...c }));
+    }
     s.finance.bills.forEach((b) => {
       b.day = Number.isInteger(b.day) && b.day >= 1 && b.day <= 31 ? b.day : 0;
       b.card = b.card === true;

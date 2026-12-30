@@ -374,7 +374,8 @@
         <div class="row__wide">${ui.meter(c.share, `${pct}% מההקצאה ל${c.name} נוצלו`)}</div>
       </li>`;
     }).join('');
-    const diff = Math.round(m.budget - m.capsTotal);
+    /* With no monthly budget there is nothing for the categories to add up to. */
+    const diff = m.hasBudget ? Math.round(m.budget - m.capsTotal) : 0;
     let gap = '';
     if (diff > 0) gap = `<p class="section__intro">${money(diff)} מהתקציב עדיין בלי קטגוריה.</p>`;
     else if (diff < 0) gap = `<p class="section__intro">הקטגוריות גבוהות ב-${money(-diff)} מהתקציב החודשי.</p>`;
@@ -384,16 +385,17 @@
       body: `<ul>${rows}</ul>
         ${gap}
         <div class="stack-top">${noticeFor('budget')}</div>
-        <p class="stack-top"><button type="button" class="btn btn--quiet btn--wide" data-action="budget-open" data-key="act-budget">${ui.icon('edit')}${m.hasBudget ? 'עריכת התקציב' : 'קביעת תקציב'}</button></p>`,
+        <p class="stack-top"><button type="button" class="btn btn--quiet btn--wide" data-action="budget-open" data-key="act-budget">${ui.icon('edit')}קטגוריות ותקציב</button></p>`,
     });
   }
 
   function budgetDraft() {
     if (state.draft) return state.draft;
     const f = DL.store.get().finance;
-    const rows = f.categories.map((c) => ({ id: c.id, name: c.name, cap: String(c.cap), fixed: Boolean(c.fixed) }));
-    if (!rows.some((r) => r.id === 'other')) rows.push({ id: 'other', name: 'אחר', cap: '0', fixed: false });
-    return { budget: String(f.budget), rows };
+    /* An amount that was never set shows as an empty field, not as a zero to delete. */
+    const rows = f.categories.map((c) => ({ id: c.id, name: c.name, cap: c.cap > 0 ? String(c.cap) : '', fixed: Boolean(c.fixed) }));
+    if (!rows.some((r) => r.id === 'other')) rows.push({ id: 'other', name: 'אחר', cap: '', fixed: false });
+    return { budget: f.budget > 0 ? String(f.budget) : '', rows };
   }
 
   function readBudget(fd) {
@@ -441,11 +443,11 @@
     const d = budgetDraft();
     const room = d.rows.length < MAX_CATEGORIES;
     return ui.section({
-      title: 'התקציב שלי',
+      title: 'קטגוריות ותקציב',
       /* A long form: the error sits right under the line it is about, not at the top. */
       body: `<form class="panel stack-top" data-form="budget" novalidate>
         <input type="hidden" name="count" value="${d.rows.length}">
-        ${ui.field({ bad: bad(), label: 'תקציב חודשי (₪)', name: 'budget', type: 'number', value: d.budget, attrs: 'inputmode="decimal" min="0" step="any" required data-input="cap-sum"' })}
+        ${ui.field({ bad: bad(), label: 'תקציב חודשי (₪), אם יש', name: 'budget', type: 'number', value: d.budget, attrs: 'inputmode="decimal" min="0" step="any" placeholder="0" data-input="cap-sum"' })}
         ${bad() === 'f-budget' ? ui.error(state.error) : ''}
         <p class="panel__hint" data-live="cap-sum">${sumText(num(d.budget), capsTotal(d.rows))}</p>
         <div class="cat-head" aria-hidden="true"><span>קטגוריה</span><span>₪ לחודש</span><span></span></div>
@@ -453,9 +455,9 @@
         ${room
           ? `<p><button type="button" class="btn btn--quiet btn--small" data-action="cat-add" data-key="act-cat-add">${ui.icon('plus')}הוספת קטגוריה</button></p>`
           : `<p class="panel__hint">אפשר עד ${MAX_CATEGORIES} קטגוריות.</p>`}
-        <p class="panel__hint">הסימון "לא נספרת בקצב היומי" מתאים להוצאה מתוכננת, כמו שכר דירה או הלוואה. הוצאות של קטגוריה שהוסרה עוברות ל"אחר".</p>
+        <p class="panel__hint">הסימון "לא נספרת בקצב היומי" מתאים להוצאה מתוכננת, כמו מנוי או הלוואה. הוצאות של קטגוריה שהוסרה עוברות ל"אחר".</p>
         <div class="panel__actions">
-          <button type="submit" class="btn">שמירת התקציב</button>
+          <button type="submit" class="btn">שמירה</button>
           <button type="button" class="btn btn--quiet" data-action="budget-close">ביטול</button>
         </div>
       </form>`,
@@ -817,19 +819,21 @@
 
     budget(fd) {
       const draft = readBudget(fd);
-      const budget = num(draft.budget);
-      if (!draft.budget || !Number.isFinite(budget) || budget <= 0) return fail('יש להזין תקציב חודשי גדול מ-0.', 'f-budget', draft);
+      /* The budget is optional: the categories can be arranged without one. */
+      const budget = draft.budget === '' ? 0 : num(draft.budget);
+      if (!Number.isFinite(budget) || budget < 0) return fail('התקציב החודשי צריך להיות 0 ומעלה, או ריק.', 'f-budget', draft);
       for (let i = 0; i < draft.rows.length; i++) {
         const r = draft.rows[i];
-        const cap = num(r.cap);
+        /* An empty amount means none was set aside. */
+        const cap = r.cap === '' ? 0 : num(r.cap);
         if (!r.name) return fail('יש לתת שם לכל קטגוריה, או להסיר את השורה הריקה.', `f-name-${i}`, draft);
-        if (r.cap === '' || !Number.isFinite(cap) || cap < 0) return fail(`יש להזין סכום של 0 ומעלה עבור ${r.name}.`, `f-cap-${i}`, draft);
+        if (!Number.isFinite(cap) || cap < 0) return fail(`הסכום של ${r.name} צריך להיות 0 ומעלה, או ריק.`, `f-cap-${i}`, draft);
       }
       const categories = draft.rows.map((r) => ({
-        id: r.id || DL.store.id('cat'), name: r.name, cap: num(r.cap), fixed: r.id === 'other' ? false : r.fixed,
+        id: r.id || DL.store.id('cat'), name: r.name, cap: r.cap === '' ? 0 : num(r.cap), fixed: r.id === 'other' ? false : r.fixed,
       }));
       close('act-budget');
-      state.notice = { area: 'budget', text: 'התקציב נשמר.' };
+      state.notice = { area: 'budget', text: budget > 0 ? 'התקציב והקטגוריות נשמרו.' : 'הקטגוריות נשמרו.' };
       finance.saveBudget({ budget, categories });
       return undefined;
     },
