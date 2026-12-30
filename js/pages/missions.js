@@ -10,7 +10,8 @@
 
   const todayIso = () => dates.iso(dates.today());
   /* form: 'goals' while the goals are being edited. A notice with an area belongs to that section. */
-  const state = { day: todayIso(), view: null, error: '', errorField: '', errorForm: '', notice: null, form: null, draft: null };
+  /* adding: what was typed into the new-mission form, kept while an error is shown. */
+  const state = { day: todayIso(), view: null, error: '', errorField: '', errorForm: '', notice: null, form: null, draft: null, adding: null };
   const bad = (form) => (state.error && state.errorForm === (form || 'add') ? state.errorField : '');
   const num = (text) => Number(String(text == null ? '' : text).trim().replace(',', '.'));
 
@@ -102,7 +103,7 @@
   function row(m, opts) {
     const o = opts || {};
     const meta = [];
-    if (m.time) meta.push(m.time);
+    if (m.time) meta.push(missions.hours(m));
     if (o.showDate) meta.push(`מ${dates.relative(dates.parse(m.date))}`);
     const move = o.move
       ? `<button type="button" class="btn btn--quiet btn--small" data-action="move" data-id="${m.id}" data-key="move-${m.id}">העברה להיום</button>`
@@ -133,9 +134,11 @@
 
   function addForm() {
     const name = dates.relative(dates.parse(state.day));
-    return `<form class="inline-form inline-form--flush" data-form="add" novalidate>
-      ${ui.field({ bad: bad(), label: `משימה חדשה ל${name}`, name: 'title', value: '', attrs: 'maxlength="80" autocomplete="off" placeholder="לשלם חשבון חשמל" required' })}
-      ${ui.field({ bad: bad(), label: 'שעה, אם יש', name: 'time', type: 'time', value: '' })}
+    const typed = state.adding || {};
+    return `<form class="inline-form inline-form--hours inline-form--flush" data-form="add" novalidate>
+      ${ui.field({ bad: bad(), label: `משימה חדשה ל${name}`, name: 'title', value: typed.title || '', full: true, attrs: 'maxlength="80" autocomplete="off" placeholder="לשלם חשבון חשמל" required' })}
+      ${ui.field({ bad: bad(), label: 'משעה, אם יש', name: 'time', type: 'time', value: typed.time || '' })}
+      ${ui.field({ bad: bad(), label: 'עד שעה', name: 'until', type: 'time', value: typed.until || '' })}
       ${state.error && state.errorForm === 'add' ? `<div class="field--full">${ui.error(state.error)}</div>` : ''}
       <button type="submit" class="btn">${ui.icon('plus')}הוספת משימה</button>
     </form>`;
@@ -438,18 +441,24 @@
     add(formData) {
       const title = String(formData.get('title') || '').trim();
       const time = String(formData.get('time') || '');
-      if (!title) {
-        state.error = 'יש לכתוב מה המשימה.';
+      const until = String(formData.get('until') || '');
+      const problem = (text, field) => {
+        state.error = text;
         state.errorForm = 'add';
-        state.errorField = 'f-title';
-        DL.app.focus('f-title');
+        state.errorField = field;
+        state.adding = { title, time, until };
+        DL.app.focus(field);
         DL.app.render();
-        return;
-      }
+      };
+      if (!title) return problem('יש לכתוב מה המשימה.', 'f-title');
+      if (until && !time) return problem('שעת סיום צריכה גם שעת התחלה.', 'f-time');
+      if (until && until <= time) return problem('שעת הסיום צריכה להיות אחרי שעת ההתחלה.', 'f-until');
       state.error = '';
       state.notice = null;
+      state.adding = null;
       DL.app.focus('f-title');
-      missions.add({ date: state.day, title, time });
+      missions.add({ date: state.day, title, time, until });
+      return undefined;
     },
 
     goals(formData) {
@@ -495,6 +504,7 @@
       state.notice = null;
       state.form = null;
       state.draft = null;
+      state.adding = null;
       cal().prepare();
     },
   };

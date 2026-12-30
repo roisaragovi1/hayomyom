@@ -1,5 +1,6 @@
 /* Profile: everything that was finished (episodes heard to the end, workouts,
-   missions), and the podcast player that fills the first of those lists. */
+   missions), the podcast player that fills the first of those lists, and the week's
+   calendar: what stands on each day, and where the standing goals fit around it. */
 (function (DL) {
   'use strict';
 
@@ -8,7 +9,12 @@
 
   /* restore: a backup file that was read and waits for a yes; backup: the last line said about backups.
      claude: the last line said about the Claude key: { text } | { error } | { checking: true }. */
-  const state = { all: {}, restore: null, backup: null, claude: null, car: false, carNote: '', clockError: '' };
+  /* pin: the calendar shows a "set it in Google Calendar" button on each proposed block.
+     planForm: the calendar's settings are open. planBusy: a town is being looked up. */
+  const state = {
+    all: {}, restore: null, backup: null, claude: null, car: false, carNote: '',
+    pin: false, planForm: false, planDraft: null, planError: '', planField: '', planNote: '', planBusy: false,
+  };
   const BACKUP_KEY = 'daily-life:backup-at';
   const MAX_FILE = 5 * 1024 * 1024;
 
@@ -144,19 +150,16 @@
       <div class="row__main"><p class="row__title">${esc(m.title)}</p><p class="row__meta">${when(m.on)}</p></div>
     </li>`;
 
-  /* ---------- The calendar: every meeting ahead, and hours offered around them ---------- */
+  /* ---------- The calendar: the week ahead, hour by hour ---------- */
 
-  const EVENTS_SHOWN = 8;
-  /* A morning workout: an hour, ending half an hour before the day's first meeting, never before five. */
-  const WORKOUT_MIN = 60;
-  const GAP_MIN = 30;
-  const EARLIEST = 5 * 60;
-  const DAYS_AHEAD = 3;
-  const WORKOUT = 'אימון בוקר';
+  const { planner, weather, time } = DL;
+  const LATER_SHOWN = 8;
+  const WEEKDAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+  const ICONS = { strength: 'workouts', run: 'run', work: 'work' };
+  const HOUR = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-  const toMin = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
-  const toClock = (min) => `${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
   const hours = (e) => (e.allDay ? 'כל היום' : ltr(e.until ? `${e.time}–${e.until}` : e.time));
+  const span = (item) => (item.allDay ? 'כל היום' : ltr(item.ends ? `${planner.toClock(item.from)}–${planner.toClock(item.to)}` : planner.toClock(item.from)));
 
   function dayLabel(iso) {
     const d = dates.parse(iso);
@@ -170,101 +173,173 @@
     ? `<p class="error" role="alert">${ui.icon('alert')}<span>${esc(DL.calendar.explain(c.problem))}</span></p>`
     : '');
 
-  function meetings() {
-    const c = DL.calendar.info();
-    let aside = '';
-    let body;
-    if (!c.configured || !c.onWeb) {
-      body = '<p class="empty">היומן זמין רק כשהאפליקציה נפתחת מכתובת האינטרנט שלה.</p>';
-    } else if (c.status === 'working') {
-      body = `<p class="section__intro" role="status" tabindex="-1" data-key="act-cal">${c.connected ? 'היומן מתרענן…' : 'מתחבר ליומן. Google פותח חלון משלו לאישור.'}</p>`;
-    } else if (!c.connected) {
-      body = `<p class="section__intro">הפגישות מיומן Google יופיעו כאן, לקריאה בלבד, ולפיהן תוצע שעה לאימון בוקר.</p>
-        ${calendarError(c)}
-        <div class="btn-row">
-          <button type="button" class="btn btn--quiet" data-action="cal-connect" data-key="act-cal">חיבור יומן Google</button>
-        </div>`;
-    } else {
-      const all = DL.calendar.upcoming();
-      const shown = state.all.meetings ? all : all.slice(0, EVENTS_SHOWN);
-      aside = all.length ? plural(all.length, 'פגישה אחת', 'פגישות') : '';
-      let list = '';
-      let last = '';
-      shown.forEach((e) => {
-        if (e.date !== last) {
-          list += `${last ? '</ul>' : ''}<p class="group-label">${esc(dayLabel(e.date))}</p><ul>`;
-          last = e.date;
-        }
-        list += `<li class="row"><div class="row__main"><p class="row__title">${esc(e.title)}</p></div><p class="row__value">${hours(e)}</p></li>`;
-      });
-      if (last) list += '</ul>';
-      body = all.length ? list : `<p class="empty">אין פגישות ביומן עד סוף ${esc(dates.month(c.span.last))}.</p>`;
-      if (all.length > EVENTS_SHOWN) {
-        body += `<p class="group-label"><button type="button" class="link-btn" data-action="toggle-all" data-list="meetings" data-key="act-all-meetings">${
-          state.all.meetings ? 'הצגת פחות' : `הצגת כל ה-${all.length}`}</button></p>`;
-      }
-      body += `<p class="section__intro">מיומן Google, לקריאה בלבד, עד סוף ${esc(dates.month(c.span.last))}. עודכן ${esc(dates.relative(c.at))}, ${esc(ltr(dates.time(c.at)))}.</p>
-        ${calendarError(c)}
-        <div class="btn-row">
-          <button type="button" class="btn btn--quiet" data-action="cal-refresh" data-key="act-cal">רענון היומן</button>
-        </div>`;
-    }
-    return ui.section({ title: 'היומן שלי', aside, body, id: 'meetings' });
-  }
-
-  /* Opens Google Calendar with the event filled in; saving it there is the owner's own press.
-     The app itself only reads the calendar. */
-  function calendarLink(day, at) {
-    const point = (min) => `${dates.iso(day).replace(/-/g, '')}T${toClock(min).replace(':', '')}00`;
+  /* Opens Google Calendar with the block filled in; saving it there is the owner's own press.
+     The app itself only reads the calendar. Once saved there, the block holds its hour here too. */
+  function calendarLink(iso, item) {
+    const point = (min) => `${iso.replace(/-/g, '')}T${planner.toClock(min).replace(':', '')}00`;
     /* Times with no zone: Google Calendar reads them in the calendar's own time zone. */
-    const query = new URLSearchParams({
-      action: 'TEMPLATE',
-      text: WORKOUT,
-      dates: `${point(at)}/${point(at + WORKOUT_MIN)}`,
-    });
+    const query = new URLSearchParams({ action: 'TEMPLATE', text: item.title, dates: `${point(item.from)}/${point(item.to)}` });
     return `https://calendar.google.com/calendar/render?${query}`;
   }
 
-  function clockRow(day) {
-    const iso = dates.iso(day);
-    const timed = DL.calendar.on(iso).filter((e) => !e.allDay);
-    const set = timed.find((e) => /אימון|ריצה/.test(e.title));
-    const first = timed.find((e) => e !== set);
-    const wanted = toMin(DL.store.get().clocks.morning);
-    const at = first ? Math.min(wanted, toMin(first.time) - WORKOUT_MIN - GAP_MIN) : wanted;
-    const when = esc(dates.relative(day));
-    const meeting = first ? `הפגישה הראשונה ב-${ltr(first.time)}` : 'אין פגישות ביום הזה';
-    if (set) {
-      return `<li class="row row--actions">
-        <div class="row__main"><p class="row__title">${WORKOUT}</p><p class="row__meta">${when} · ${esc(set.title)}</p></div>
-        <p class="row__value">${ltr(set.time)}</p><p class="row__status">ביומן</p>
-      </li>`;
-    }
-    if (at < EARLIEST) {
-      return `<li class="row">
-        <div class="row__main"><p class="row__title">${WORKOUT}</p><p class="row__meta">${when} · ${meeting}, ואין לפניה שעה לאימון.</p></div>
-      </li>`;
-    }
-    return `<li class="row row--actions">
-      <div class="row__main"><p class="row__title">${WORKOUT}</p><p class="row__meta">${when} · ${meeting}${at < wanted ? ', ולכן מוקדם יותר' : ''}</p></div>
-      <p class="row__value">${ltr(toClock(at))}</p>
-      <a class="btn btn--quiet btn--small" href="${esc(calendarLink(day, at))}" target="_blank" rel="noopener" data-key="act-clock-${iso}">קביעה ביומן</a>
+  /* One line of a day: something that stands there (a meeting, a mission with an hour), or a block the plan proposes. */
+  function slotRow(iso, item) {
+    const planned = item.source === 'plan';
+    const kind = item.kind || '';
+    const meta = [];
+    if (planned) meta.push('מוצע');
+    else meta.push(item.source === 'calendar' ? 'יומן Google' : 'משימה');
+    if (planned && item.wet) meta.push(kind === 'work' ? 'בשעות הגשם' : 'צפוי גשם');
+    const pin = planned && state.pin
+      ? `<a class="btn btn--quiet btn--small" href="${esc(calendarLink(iso, item))}" target="_blank" rel="noopener" data-key="pin-${iso}-${item.from}" aria-label="קביעת ${esc(item.title)}, ${esc(dayLabel(iso))}, ${span(item)}, ביומן Google">קביעה</a>`
+      : '';
+    return `<li class="row row--slot${pin ? ' has-action' : ''}${item.done ? ' is-done' : ''}">
+      <span class="row__icon" aria-hidden="true">${ui.icon(ICONS[kind] || 'missions')}</span>
+      <div class="row__main"><p class="row__title">${esc(item.title)}</p><p class="row__meta">${meta.join(' · ')}</p></div>
+      <p class="row__value">${span(item)}</p>
+      ${pin}
     </li>`;
   }
 
-  function clocks() {
-    if (!DL.calendar.info().connected) return '';
-    const rows = Array.from({ length: DAYS_AHEAD }, (_, i) => clockRow(dates.addDays(dates.today(), i + 1))).join('');
+  const clockRange = (list) => DL.join(list.map((r) => ltr(`${pad(r.from)}:00–${pad(r.to)}:00`)));
+
+  function dayBlock(d) {
+    const rain = d.rain && d.rain.length
+      ? `<p class="day-note">${ui.icon('rain')}<span>גשם צפוי: ${clockRange(d.rain)}</span></p>`
+      : '';
+    let body;
+    if (d.items.length) body = `<ul>${d.items.map((item) => slotRow(d.iso, item)).join('')}</ul>`;
+    else body = `<p class="empty">${d.rest ? 'יום מנוחה: לא משובץ בו דבר.' : 'אין פגישות, ולא שובץ דבר.'}</p>`;
+    return `<h3 class="group-label">${esc(dayLabel(d.iso))}</h3>${rain}${body}`;
+  }
+
+  /* "3 אימוני כוח, ריצה אחת ו-10 שעות של עבודה" */
+  function amounts(n) {
+    const list = [];
+    if (n.strength) list.push(plural(n.strength, 'אימון כוח אחד', 'אימוני כוח'));
+    if (n.run) list.push(n.run === 1 ? 'ריצה אחת' : `${n.run} ריצות`);
+    if (n.work) list.push(`${time.words(n.work)} של עבודה`);
+    return DL.join(list);
+  }
+
+  /* What the week still owes, and whether all of it found a place. */
+  function weekLine(w) {
+    const owed = amounts(w.owed);
+    if (!owed) return 'יעדי השבוע הושגו, ואין מה לשבץ עד סוף השבוע.';
+    const left = amounts(w.left);
+    return `נשארו השבוע: ${owed}. ${left ? `לא נכנסו עד סוף השבוע: ${left}.` : 'הכול שובץ.'}`;
+  }
+
+  /* Next week's work, when none of it falls on the days in view. */
+  const laterLine = (later) => (later && later.work > 0 && later.shown === 0
+    ? ` שעות העבודה של השבוע הבא משובצות בהמשכו${later.wet ? ', בימים שבהם צפוי גשם' : ''}.`
+    : '');
+
+  function weatherLine() {
+    const w = weather.info();
+    if (w.status === 'working') return '<p class="section__intro" role="status">התחזית מתעדכנת…</p>';
+    const problem = w.status === 'failed'
+      ? `<p class="error" role="alert">${ui.icon('alert')}<span>${esc(weather.explain(w.problem))}</span></p>`
+      : '';
+    if (!w.place) {
+      return `<p class="section__intro">עוד לא נבחרה עיר לתחזית, ולכן השיבוץ לא מתחשב בגשם. מוסיפים אותה בהגדרות היומן.</p>${problem}`;
+    }
+    const where = `${esc(w.place.name)}${w.place.region ? `, ${esc(w.place.region)}` : ''}`;
+    const when = w.has ? ` התחזית עודכנה ${esc(dates.relative(w.at))}, ${esc(ltr(dates.time(w.at)))}.` : ' התחזית עוד לא נקראה.';
+    return `<p class="section__intro">גשם לפי התחזית ל${where}.${when} מקור: <a class="link-btn" href="${weather.SOURCE}" target="_blank" rel="noopener"><bdi lang="en">Open-Meteo</bdi></a>.</p>${problem}`;
+  }
+
+  function planForm() {
+    const cfg = planner.settings();
+    const d = state.planDraft || {};
+    const value = (key, fallback) => (key in d ? d[key] : fallback);
+    const place = weather.info().place;
+    const rest = 'rest' in d ? d.rest : cfg.rest;
+    const busy = state.planBusy;
+    return `<form class="panel stack-top" data-form="plan" novalidate>
+      <p class="panel__title">הגדרות היומן</p>
+      ${state.planError ? ui.error(state.planError) : ''}
+      <div class="panel__grid">
+        ${ui.field({ bad: state.planField, label: 'שעת השכמה', name: 'wake', type: 'time', value: value('wake', cfg.wake), attrs: 'required' })}
+        ${ui.field({ bad: state.planField, label: 'סוף היום', name: 'end', type: 'time', value: value('end', cfg.end), attrs: 'required' })}
+        ${ui.field({ bad: state.planField, label: 'עיר, לתחזית הגשם', name: 'city', value: value('city', place ? place.name : ''), full: true, attrs: 'maxlength="60" autocomplete="off" autocapitalize="off"', hint: 'שם העיר נשלח לשירות מזג האוויר Open-Meteo, כדי למצוא אותה. אפשר להשאיר ריק.' })}
+      </div>
+      <fieldset class="choice">
+        <legend class="field__label">ימי מנוחה, בלי אימונים ובלי עבודה</legend>
+        <div class="choice__set choice__set--days">${dates.WEEKDAYS.map((short, i) => `<label class="choice__item">
+          <input type="checkbox" name="rest" value="${i}" data-key="f-rest-${i}" aria-label="יום ${WEEKDAY_NAMES[i]}"${rest.includes(i) ? ' checked' : ''}>
+          <span aria-hidden="true">${short}</span>
+        </label>`).join('')}</div>
+      </fieldset>
+      <p class="panel__hint">את היעדים עצמם (אימונים ושעות עבודה בשבוע) מעדכנים בעמוד המשימות.</p>
+      ${busy ? '<p class="notice" role="status" tabindex="-1" data-key="note-plan"><span>מחפש את העיר וקורא את התחזית…</span></p>' : ''}
+      <div class="panel__actions">
+        <button type="submit" class="btn" data-key="act-plan-save"${busy ? ' disabled' : ''}>שמירה</button>
+        <button type="button" class="btn btn--quiet" data-action="plan-close"${busy ? ' disabled' : ''}>ביטול</button>
+      </div>
+    </form>`;
+  }
+
+  function meetings() {
+    const c = DL.calendar.info();
+    const v = planner.view();
+    const cfg = v.settings;
+    const usable = c.configured && c.onWeb;
+    const planned = v.days.some((d) => d.items.some((item) => item.source === 'plan'));
+
+    const rules = `אימונים ועבודה משובצים בין ${ltr(cfg.wake)} ל-${ltr(cfg.end)}, סביב הפגישות${weather.info().has ? ': אימונים בשעות יבשות, ועבודה קודם כול בשעות של גשם' : ''}.`;
+    let calendarLine = '';
+    if (c.status === 'working') {
+      calendarLine = `<p class="section__intro" role="status" tabindex="-1" data-key="act-cal">${c.connected ? 'היומן מתרענן…' : 'מתחבר ליומן. Google פותח חלון משלו לאישור.'}</p>`;
+    } else if (c.connected) {
+      calendarLine = `<p class="section__intro">הפגישות מיומן Google, לקריאה בלבד. עודכן ${esc(dates.relative(c.at))}, ${esc(ltr(dates.time(c.at)))}.</p>${calendarError(c)}`;
+    } else if (usable) {
+      calendarLine = `<p class="section__intro">יומן Google עוד לא מחובר, ולכן מופיעות כאן רק משימות שיש להן שעה.</p>${calendarError(c)}`;
+    }
+
+    /* Meetings past the seven days, as far ahead as the calendar was read. */
+    const lastShown = v.days[v.days.length - 1].iso;
+    const later = c.connected ? DL.calendar.upcoming().filter((e) => e.date > lastShown) : [];
+    let laterBody = '';
+    if (later.length) {
+      const shown = state.all.meetings ? later : later.slice(0, LATER_SHOWN);
+      let last = '';
+      shown.forEach((e) => {
+        if (e.date !== last) {
+          laterBody += `${last ? '</ul>' : ''}<h4 class="group-label">${esc(dayLabel(e.date))}</h4><ul>`;
+          last = e.date;
+        }
+        laterBody += `<li class="row"><div class="row__main"><p class="row__title">${esc(e.title)}</p></div><p class="row__value">${hours(e)}</p></li>`;
+      });
+      laterBody = `<h3 class="section__sub">בהמשך</h3>${laterBody}</ul>`;
+      if (later.length > LATER_SHOWN) {
+        laterBody += `<p class="group-label"><button type="button" class="link-btn" data-action="toggle-all" data-list="meetings" data-key="act-all-meetings">${
+          state.all.meetings ? 'הצגת פחות' : `הצגת כל ה-${later.length}`}</button></p>`;
+      }
+    }
+
+    const pinNote = state.pin
+      ? '<p class="section__intro" tabindex="-1" data-key="note-pin">״קביעה״ פותחת את יומן Google עם האירוע מוכן, ושם שומרים אותו. אירוע שנשמר שם שומר על השעה שלו גם כאן, וההתראה מגיעה מהיומן.</p>'
+      : '';
+    const controls = state.planForm ? planForm() : `<div class="btn-row">
+        <button type="button" class="btn btn--quiet" data-action="plan-refresh" data-key="act-cal">רענון</button>
+        ${usable && !c.connected && c.status !== 'working' ? '<button type="button" class="btn btn--quiet" data-action="cal-connect" data-key="act-cal-on">חיבור יומן Google</button>' : ''}
+        ${planned ? `<button type="button" class="btn btn--quiet" data-action="plan-pin" data-key="act-pin" aria-pressed="${state.pin ? 'true' : 'false'}">${state.pin ? 'סיום הקביעה' : 'קביעה ביומן Google'}</button>` : ''}
+        <button type="button" class="btn btn--quiet" data-action="plan-open" data-key="act-plan">הגדרות היומן</button>
+      </div>`;
+
     return ui.section({
-      title: 'שעונים',
-      id: 'clocks',
-      body: `<p class="section__intro">שעה לאימון בוקר בכל אחד משלושת הימים הבאים, לפני הפגישה הראשונה של היום. ״קביעה ביומן״ פותחת את יומן Google עם האירוע מוכן, ושם שומרים אותו. ההתראה מגיעה מהיומן: דף אינטרנט לא יכול לכוון את השעון המעורר של הטלפון.</p>
-        <ul>${rows}</ul>
-        ${ui.error(state.clockError)}
-        <form class="inline-form inline-form--one" data-form="clock" novalidate>
-          ${ui.field({ bad: state.clockError ? 'f-morning' : '', label: 'השעה הרצויה לאימון בוקר', name: 'morning', type: 'time', value: DL.store.get().clocks.morning, attrs: 'required' })}
-          <button type="submit" class="btn btn--quiet" data-key="act-clock">שמירה</button>
-        </form>`,
+      title: 'היומן שלי',
+      aside: '7 הימים הקרובים',
+      id: 'meetings',
+      body: `<p class="section__intro">${esc(weekLine(v.week))} ${rules}${esc(laterLine(v.later))}</p>
+        ${state.planNote ? `<p class="notice" role="status" tabindex="-1" data-key="note-plan"><span>${esc(state.planNote)}</span></p>` : ''}
+        ${v.days.map(dayBlock).join('')}
+        ${pinNote}
+        ${calendarLine}
+        ${state.planBusy ? '' : weatherLine()}
+        ${controls}
+        ${laterBody}`,
     });
   }
 
@@ -478,7 +553,6 @@
       </div>
       <div class="page__lists">
         ${meetings()}
-        ${clocks()}
         ${list({
           key: 'episodes', title: 'פרקים שהושלמו', items: profile.doneEpisodes(), row: episodeRow,
           empty: 'עוד אין פרקים ברשימה. פרק נכנס לכאן כשהוא נשמע עד הסוף.',
@@ -527,9 +601,35 @@
       DL.app.focus('act-cal');
       DL.calendar.connect();
     },
-    'cal-refresh'() {
+    /* Read both outside sources again: the meetings and the rain. */
+    'plan-refresh'() {
+      state.planNote = '';
       DL.app.focus('act-cal');
-      DL.calendar.refresh();
+      if (DL.calendar.info().connected) DL.calendar.refresh();
+      weather.refresh();
+      DL.app.render();
+    },
+    'plan-pin'() {
+      state.pin = !state.pin;
+      DL.app.focus(state.pin ? 'note-pin' : 'act-pin');
+      DL.app.render();
+    },
+    'plan-open'() {
+      state.planForm = true;
+      state.planDraft = null;
+      state.planError = '';
+      state.planField = '';
+      state.planNote = '';
+      DL.app.focus('f-wake');
+      DL.app.render();
+    },
+    'plan-close'() {
+      state.planForm = false;
+      state.planDraft = null;
+      state.planError = '';
+      state.planField = '';
+      DL.app.focus('act-plan');
+      DL.app.render();
     },
     'car-steps'() {
       state.car = !state.car;
@@ -599,17 +699,62 @@
   };
 
   const forms = {
-    clock(fd) {
-      const value = String(fd.get('morning') || '');
-      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
-        state.clockError = 'יש לבחור שעה לאימון הבוקר.';
-        DL.app.focus('f-morning');
+    /* The hours and rest days are saved at once. A new town is looked up first: until it is found
+       the form stays open, and a town that is not found changes nothing. */
+    plan(fd) {
+      const draft = {
+        wake: String(fd.get('wake') || ''), end: String(fd.get('end') || ''),
+        city: String(fd.get('city') || '').trim().slice(0, 60),
+        rest: fd.getAll('rest').map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6),
+      };
+      const problem = (text, field) => {
+        state.planError = text;
+        state.planField = field;
+        state.planDraft = draft;
+        DL.app.focus(field);
         DL.app.render();
-        return;
+      };
+      if (!HOUR.test(draft.wake)) return problem('יש לבחור שעת השכמה.', 'f-wake');
+      if (!HOUR.test(draft.end)) return problem('יש לבחור מתי היום נגמר.', 'f-end');
+      if (planner.toMin(draft.end) - planner.toMin(draft.wake) < 120) return problem('סוף היום צריך להיות שעתיים לפחות אחרי ההשכמה.', 'f-end');
+      if (draft.rest.length === 7) return problem('כשכל הימים הם ימי מנוחה אין מתי לשבץ. צריך להשאיר יום אחד לפחות.', 'f-rest-0');
+      const place = weather.info().place;
+      const done = (note) => {
+        state.planForm = false;
+        state.planDraft = null;
+        state.planError = '';
+        state.planField = '';
+        state.planBusy = false;
+        state.planNote = note;
+        DL.app.focus('note-plan');
+      };
+      const hours = { wake: draft.wake, end: draft.end, rest: draft.rest };
+      if (draft.city === (place ? place.name : '')) {
+        done('הגדרות היומן נשמרו.');
+        planner.set(hours);
+        return undefined;
       }
-      state.clockError = '';
-      DL.app.focus('act-clock');
-      DL.store.change((s) => { s.clocks.morning = value; });
+      if (!draft.city) {
+        done('הגדרות היומן נשמרו. בלי עיר, השיבוץ לא מתחשב בגשם.');
+        planner.set(hours);
+        weather.clear();
+        return undefined;
+      }
+      state.planBusy = true;
+      state.planDraft = draft;
+      state.planError = '';
+      state.planField = '';
+      DL.app.focus('note-plan');
+      planner.set(hours);
+      weather.setPlace(draft.city).then((found) => {
+        done(`הגדרות היומן נשמרו. התחזית היא ל${found.name}${found.region ? `, ${found.region}` : ''}.`);
+        if (document.body.dataset.page === 'profile') DL.app.render();
+      }, (err) => {
+        state.planBusy = false;
+        if (document.body.dataset.page !== 'profile') return;
+        problem(`${weather.explain(err && err.message)} השעות וימי המנוחה נשמרו.`, 'f-city');
+      });
+      return undefined;
     },
     /* The key is typed here by its owner. It goes to its own place in this browser, never into the app's data. */
     claude(fd) {
@@ -657,7 +802,15 @@
       state.backup = null;
       state.claude = null;
       state.carNote = '';
-      state.clockError = '';
+      state.pin = false;
+      state.planForm = false;
+      state.planDraft = null;
+      state.planError = '';
+      state.planField = '';
+      state.planNote = '';
+      state.planBusy = false;
+      /* The rain forecast is read again when it is missing or a few hours old. */
+      weather.ensure();
       /* Sent here by the gate's "to the instructions": the car section opens with its steps, in view. */
       state.car = DL.lock.takeCar();
       if (state.car) {

@@ -58,14 +58,19 @@
       steps: {},
       /* Minutes: 10 hours of work a week, 2 hours a day for oneself. */
       time: { goals: { workWeek: 600, meDay: 120 }, entries: [] },
-      /* The hour a morning workout is offered at, when the day's first meeting leaves room for it. */
-      clocks: { morning: '06:30' },
+      /* The week's own calendar: nothing is placed before `wake` or after `end`, nor on a day listed
+         in `rest` (0 is Sunday). `place` is the town the rain forecast is read for: { name, region, lat, lon },
+         or null until the owner names one. */
+      plan: { wake: '08:00', end: '20:00', rest: [6], place: null },
+      /* How many times the day's menu was swapped for another: { 'YYYY-MM-DD': 2 } */
+      menu: { shift: {} },
     };
   }
 
   /* ---------- Checking a save or a backup file ---------- */
 
   const kinds = ['strength', 'run'];
+  const HOUR = /^([01]\d|2[0-3]):[0-5]\d$/;
 
   /* A file can come from anywhere, so every part the pages read is checked before it is let in. */
   function usable(s) {
@@ -92,8 +97,21 @@
   /* Fill in whatever a checked save does not have yet, so the pages can rely on every part. */
   function complete(s) {
     const base = fresh();
-    ['podcast', 'body', 'food', 'steps', 'time', 'clocks'].forEach((part) => { if (!isObj(s[part])) s[part] = base[part]; });
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s.clocks.morning)) s.clocks.morning = base.clocks.morning;
+    ['podcast', 'body', 'food', 'steps', 'time', 'plan', 'menu'].forEach((part) => { if (!isObj(s[part])) s[part] = base[part]; });
+    const hour = (v) => str(v) && HOUR.test(v);
+    const p = s.plan;
+    if (!hour(p.wake)) p.wake = base.plan.wake;
+    if (!hour(p.end) || p.end <= p.wake) p.end = p.wake < base.plan.end ? base.plan.end : '23:45';
+    p.rest = Array.isArray(p.rest) ? [...new Set(p.rest.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))] : base.plan.rest;
+    const at = p.place;
+    if (!(isObj(at) && str(at.name) && at.name && num(at.lat) && num(at.lon) && Math.abs(at.lat) <= 90 && Math.abs(at.lon) <= 180)) p.place = null;
+    else p.place = { name: at.name.slice(0, 60), region: str(at.region) ? at.region.slice(0, 80) : '', lat: at.lat, lon: at.lon };
+    if (!isObj(s.menu.shift)) s.menu.shift = {};
+    /* A mission can carry the hours it runs between: both are '' or HH:MM, and an end needs a start. */
+    s.missions.forEach((m) => {
+      m.time = hour(m.time) ? m.time : '';
+      m.until = m.time && hour(m.until) && m.until > m.time ? m.until : '';
+    });
     if (s.finance.goal === undefined) s.finance.goal = null;
     if (!num(s.body.heightCm)) s.body.heightCm = null;
     if (!num(s.body.targetKg)) s.body.targetKg = null;

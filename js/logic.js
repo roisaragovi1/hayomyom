@@ -283,13 +283,17 @@
       return list.length > 0 && list.every((m) => m.done);
     },
 
-    add({ date, title, time, done, id: keepId }) {
+    /* `until` is the hour it ends, for something that takes a stretch of the day (a meeting). */
+    add({ date, title, time, until, done, id: keepId }) {
       const newId = keepId || store.id('ms');
       store.change((s) => {
-        s.missions.push({ id: newId, date, title, time: time || '', done: Boolean(done) });
+        s.missions.push({ id: newId, date, title, time: time || '', until: time && until ? until : '', done: Boolean(done) });
       });
       return newId;
     },
+
+    /* "09:00–10:30", "09:00", or '' for a mission with no hour. */
+    hours: (m) => (m.time ? DL.ltr(m.until ? `${m.time}–${m.until}` : m.time) : ''),
 
     toggle(idValue) {
       store.change((s) => {
@@ -439,10 +443,13 @@
     total: (isoDate) => sum(food.on(isoDate), (e) => e.kcal),
     get: (idValue) => store.get().food.entries.find((e) => e.id === idValue) || null,
 
-    add({ date, name, kcal, source, id: keepId }) {
+    /* `meal` marks an entry that came from the day's menu: 'breakfast' | 'lunch' | 'snack' | 'dinner'. */
+    add({ date, name, kcal, source, meal, id: keepId }) {
       const newId = keepId || store.id('fd');
       store.change((s) => {
-        s.food.entries.push({ id: newId, date: date || dates.iso(dates.today()), name, kcal: Math.round(kcal), source: source || 'manual' });
+        const entry = { id: newId, date: date || dates.iso(dates.today()), name, kcal: Math.round(kcal), source: source || 'manual' };
+        if (meal) entry.meal = meal;
+        s.food.entries.push(entry);
       });
       return newId;
     },

@@ -34,6 +34,13 @@
     if (!list.includes(v)) throw new Bad(`${name} must be one of: ${list.join(', ')}.`);
     return v;
   }
+  /* An hour of the day as HH:MM, 24-hour. */
+  function hour(v, name) {
+    if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new Bad(`${name} must be HH:MM in 24-hour form.`);
+    return v;
+  }
+  /* Text as it is shown in the app, without the marks that keep numbers in order on a Hebrew page. */
+  const plain = (s) => String(s).replace(/[\u2066-\u2069]/g, '');
   /* A real calendar date as YYYY-MM-DD. `past` refuses dates after today. */
   function date(v, name, opts) {
     if (!given(v)) {
@@ -57,7 +64,7 @@
       const b = DL.body.summary();
       return {
         date: iso,
-        missions_today: DL.missions.on(iso).map((m) => ({ id: m.id, title: m.title, time: m.time || null, done: Boolean(m.done) })),
+        missions_today: DL.missions.on(iso).map((m) => ({ id: m.id, title: m.title, time: m.time || null, until: m.until || null, done: Boolean(m.done) })),
         open_from_earlier_days: DL.missions.overdue().map((m) => ({ id: m.id, title: m.title, date: m.date })),
         calendar_today: read.events(iso),
         work_minutes_this_week: t.work.min, work_goal_minutes_per_week: t.work.goal,
@@ -77,7 +84,7 @@
       const days = [];
       for (let i = 0; i <= 30; i++) {
         const iso = dates.iso(dates.addDays(today, i));
-        const list = DL.missions.on(iso).map((m) => ({ id: m.id, title: m.title, time: m.time || null, done: Boolean(m.done) }));
+        const list = DL.missions.on(iso).map((m) => ({ id: m.id, title: m.title, time: m.time || null, until: m.until || null, done: Boolean(m.done) }));
         const events = read.events(iso);
         if (list.length || events.length) days.push({ date: iso, missions: list, calendar_events_read_only: events });
       }
@@ -86,6 +93,49 @@
         open_from_earlier_days: DL.missions.overdue().map((m) => ({ id: m.id, title: m.title, date: m.date })),
         next_30_days: days,
         calendar_connected: Boolean(DL.calendar && DL.calendar.info().connected),
+      };
+    },
+    /* The week's calendar as the Profile page lays it out. */
+    week() {
+      const v = DL.planner.view();
+      const w = DL.weather.info();
+      const clock = DL.planner.toClock;
+      const amounts = (n) => ({ strength_workouts: n.strength, runs: n.run, work_minutes: n.work });
+      return {
+        today: todayIso(),
+        settings: {
+          wake: v.settings.wake, day_end: v.settings.end, rest_weekdays: v.settings.rest,
+          forecast_town: w.place ? w.place.name : null, forecast_available: w.has,
+        },
+        this_week: { from: v.week.from, to: v.week.to, still_owed: amounts(v.week.owed), did_not_fit_before_the_week_ends: amounts(v.week.left) },
+        next_7_days: v.days.map((d) => ({
+          date: d.iso, rest_day: d.rest,
+          rain_expected: d.rain ? d.rain.map((r) => `${String(r.from).padStart(2, '0')}:00-${String(r.to).padStart(2, '0')}:00`) : null,
+          items: d.items.map((item) => ({
+            kind: item.source === 'plan' ? 'proposed_by_the_app' : item.source === 'calendar' ? 'google_calendar_event' : 'mission',
+            ...(item.id ? { id: item.id } : {}),
+            title: item.title,
+            ...(item.allDay ? { all_day: true } : { from: clock(item.from), to: clock(item.to) }),
+            ...(item.wet ? { in_rain: true } : {}),
+          })),
+        })),
+        next_week_work_minutes_proposed_after_these_days: v.later ? v.later.work : 0,
+        note: 'Proposed items are worked out again each time from the weekly goals, the hours above, what already stands on each day and the rain forecast; they are not saved. rest_weekdays: 0 is Sunday, 6 is Saturday. rain_expected is null when there is no forecast. To fix a proposed item at an hour, add a mission with time and until titled "אימון כוח", "ריצה" or "עבודה": it then counts toward the week\'s goal and holds its hour.',
+      };
+    },
+    /* Today's menu as the Workouts page shows it. */
+    menu() {
+      const d = DL.menu.day(todayIso());
+      if (d.missing.length) {
+        return { available: false, missing: d.missing, note: 'The menu is built from weight and height. Weight can be recorded with log_weight; height is entered on the Workouts page.' };
+      }
+      const t = d.target;
+      return {
+        available: true, date: d.iso,
+        based_on: { weight_kg: t.kg, height_cm: t.heightCm, bmi: t.bmi, target_kg: t.targetKg, workouts_per_week: t.sessions },
+        direction: t.aim, daily_kcal_target: t.kcal, daily_protein_g_target: t.protein,
+        meals: d.meals.map((m) => ({ meal: m.slot, dish: m.title, amounts: m.parts.map(plain), kcal: m.kcal, protein_g: m.protein, recorded_as_eaten: m.logged })),
+        note: 'A general suggestion from common formulas, not personal nutrition advice. Every number is an estimate. direction: lose, keep or gain.',
       };
     },
     workouts() {
@@ -203,14 +253,14 @@
   const tools = [
     {
       name: 'read_data',
-      description: 'Read the owner\'s current data from the app. Call this before answering any question about their missions, calendar, workouts, food and calories, weight, time goals, money or smoke-free count, and before changing or removing an existing item, to get its id. The owner also changes things in the pages, so read again rather than rely on what an earlier turn showed.',
+      description: 'Read the owner\'s current data from the app. Call this before answering any question about their missions, calendar, week plan, workouts, menu, food and calories, weight, time goals, money or smoke-free count, and before changing or removing an existing item, to get its id. The owner also changes things in the pages, so read again rather than rely on what an earlier turn showed.',
       input_schema: {
         type: 'object',
         properties: {
           section: {
             type: 'string',
-            enum: ['today', 'missions', 'workouts', 'food', 'body', 'time', 'finance', 'smoke'],
-            description: 'today: a short overview of the day and the standing goals. missions: open missions and calendar events for the next 30 days. workouts: the week, the next workout and the last ones. food: what was eaten today, steps and calorie estimates. body: weight, target and weighings. time: hours of work and time for oneself. finance: this month\'s budget, spending and entries. smoke: the smoke-free count.',
+            enum: ['today', 'week', 'missions', 'workouts', 'menu', 'food', 'body', 'time', 'finance', 'smoke'],
+            description: 'today: a short overview of the day and the standing goals. week: the next seven days hour by hour, with meetings, missions that have an hour, and the workouts and work the app proposes around them and around the rain. missions: open missions and calendar events for the next 30 days. menu: today\'s suggested meals and the daily calorie target behind them. workouts: the week, the next workout and the last ones. food: what was eaten today, steps and calorie estimates. body: weight, target and weighings. time: hours of work and time for oneself. finance: this month\'s budget, spending and entries. smoke: the smoke-free count.',
           },
         },
         required: ['section'],
@@ -222,31 +272,31 @@
     },
     {
       name: 'add_mission',
-      description: 'Add a mission (a to-do with a date) to the owner\'s Missions page. Call this when the owner asks to add, schedule or remember something to do.',
+      description: 'Add a mission (a to-do with a date) to the owner\'s Missions page. Call this when the owner asks to add, schedule or remember something to do, including a meeting at a set hour. A mission with a time also appears in the week\'s calendar on the Profile page, and nothing is laid out on top of it.',
       input_schema: {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'What to do, in the owner\'s own words and language, at most 80 characters.' },
           date: { type: 'string', description: `The day it is for. ${DATE}` },
-          time: { type: 'string', description: 'Optional time of day as HH:MM (24-hour). Leave out when no time was given.' },
+          time: { type: 'string', description: 'Optional time of day it starts, as HH:MM (24-hour). Leave out when no time was given.' },
+          until: { type: 'string', description: 'Optional time it ends, as HH:MM, later than time. Give it for a meeting or anything with a set length, so the week\'s calendar keeps that stretch free.' },
         },
         required: ['title', 'date'],
       },
       run(input) {
         const title = text(input.title, 'title', 80);
         const day = date(input.date, 'date', { required: true });
-        let time = '';
-        if (given(input.time)) {
-          if (typeof input.time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time)) throw new Bad('time must be HH:MM in 24-hour form.');
-          time = input.time;
-        }
-        const id = DL.missions.add({ date: day, title, time });
-        return { result: { added: true, id }, did: `נוספה משימה ל${rel(day)}: ${title}${time ? `, ${time}` : ''}` };
+        const time = given(input.time) ? hour(input.time, 'time') : '';
+        const until = given(input.until) ? hour(input.until, 'until') : '';
+        if (until && !time) throw new Bad('until needs time: give the hour it starts too.');
+        if (until && until <= time) throw new Bad('until must be later than time.');
+        const id = DL.missions.add({ date: day, title, time, until });
+        return { result: { added: true, id }, did: `נוספה משימה ל${rel(day)}: ${title}${time ? `, ${plain(DL.missions.hours({ time, until }))}` : ''}` };
       },
     },
     {
       name: 'update_mission',
-      description: 'Change a mission that already exists: mark it done or not done, move it to another day, or change its title or time. Get the id from read_data first.',
+      description: 'Change a mission that already exists: mark it done or not done, move it to another day, or change its title, its start time or its end time. Get the id from read_data first.',
       input_schema: {
         type: 'object',
         properties: {
@@ -254,7 +304,8 @@
           done: { type: 'boolean', description: 'true to mark it done, false to reopen it.' },
           date: { type: 'string', description: `Move it to this day. ${DATE}` },
           title: { type: 'string', description: 'A new title.' },
-          time: { type: 'string', description: 'A new time as HH:MM, or an empty string to clear the time.' },
+          time: { type: 'string', description: 'A new start time as HH:MM, or an empty string to clear the time (the end time is cleared with it).' },
+          until: { type: 'string', description: 'A new end time as HH:MM, later than the start time, or an empty string to clear it.' },
         },
         required: ['id'],
       },
@@ -270,11 +321,20 @@
         if (given(input.date)) next.date = date(input.date, 'date', { required: true });
         if (given(input.title)) next.title = text(input.title, 'title', 80);
         if (input.time === '') next.time = '';
-        else if (given(input.time)) {
-          if (typeof input.time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time)) throw new Bad('time must be HH:MM in 24-hour form, or an empty string.');
-          next.time = input.time;
+        else if (given(input.time)) next.time = hour(input.time, 'time');
+        if (input.until === '') next.until = '';
+        else if (given(input.until)) next.until = hour(input.until, 'until');
+        if (!Object.keys(next).length) throw new Bad('Nothing to change: give done, date, title, time or until.');
+        if ('time' in next || 'until' in next) {
+          const time = 'time' in next ? next.time : m.time || '';
+          let until = 'until' in next ? next.until : m.until || '';
+          if (next.until && !time) throw new Bad('until needs a start time: give time too.');
+          if (next.until && until <= time) throw new Bad('until must be later than time.');
+          /* An end hour that no longer fits the new start hour is dropped. */
+          if (!time || (until && until <= time)) until = '';
+          next.time = time;
+          next.until = until;
         }
-        if (!Object.keys(next).length) throw new Bad('Nothing to change: give done, date, title or time.');
         store.change((s) => {
           const found = s.missions.find((x) => x.id === id);
           if ('done' in next && found.done !== next.done) {
@@ -284,13 +344,14 @@
           if ('date' in next) found.date = next.date;
           if ('title' in next) found.title = next.title;
           if ('time' in next) found.time = next.time;
+          if ('until' in next) found.until = next.until;
         });
         const now = DL.missions.get(id);
         const what = [];
         if ('done' in next) what.push(next.done ? 'סומנה כבוצעה' : 'נפתחה מחדש');
         if ('date' in next) what.push(`עברה ל${rel(now.date)}`);
         if ('title' in next || 'time' in next) what.push('עודכנה');
-        return { result: { updated: true, mission: { id, title: now.title, date: now.date, time: now.time || null, done: Boolean(now.done) } }, did: `המשימה "${now.title}" ${DL.join(what)}` };
+        return { result: { updated: true, mission: { id, title: now.title, date: now.date, time: now.time || null, until: now.until || null, done: Boolean(now.done) } }, did: `המשימה "${now.title}" ${DL.join(what)}` };
       },
     },
     {
@@ -453,6 +514,88 @@
       },
     },
     {
+      name: 'set_calendar_settings',
+      description: 'Change how the week\'s calendar on the Profile page lays out workouts and work: the hour the owner wakes up, the hour their day ends, the weekdays kept free, and the town whose rain forecast is used. Call this when the owner says when they get up or stop for the day, which days to keep free, or which town to take the weather from. Give just what changes. A town\'s name is sent to the Open-Meteo weather service to find it; when the town is not found, nothing is changed.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          wake: { type: 'string', description: 'Nothing is laid out before this hour. HH:MM, 24-hour.' },
+          day_end: { type: 'string', description: 'Nothing is laid out after this hour. HH:MM, at least two hours after wake.' },
+          rest_weekdays: { type: 'array', items: { type: 'integer' }, description: 'The weekdays with no workouts and no work, as numbers: 0 is Sunday, 6 is Saturday. An empty list means no rest days. At most six days.' },
+          town: { type: 'string', description: 'The town for the rain forecast, as the owner wrote it. An empty string removes the town, and the calendar then ignores rain.' },
+        },
+      },
+      async run(input) {
+        const now = DL.planner.settings();
+        const next = {};
+        const said = [];
+        if (given(input.wake)) { next.wake = hour(input.wake, 'wake'); said.push(`השכמה: ${next.wake}`); }
+        if (given(input.day_end)) { next.end = hour(input.day_end, 'day_end'); said.push(`סוף היום: ${next.end}`); }
+        if (DL.planner.toMin(next.end || now.end) - DL.planner.toMin(next.wake || now.wake) < 120) throw new Bad('day_end must be at least two hours after wake.');
+        if (input.rest_weekdays !== undefined && input.rest_weekdays !== null) {
+          if (!Array.isArray(input.rest_weekdays)) throw new Bad('rest_weekdays must be a list of numbers from 0 (Sunday) to 6 (Saturday).');
+          const rest = Array.from(new Set(input.rest_weekdays.map((n) => whole(n, 'each rest weekday', 0, 6)))).sort();
+          if (rest.length > 6) throw new Bad('At least one weekday has to stay open.');
+          next.rest = rest;
+          said.push(rest.length ? `ימי מנוחה: ${DL.join(rest.map((n) => dates.WEEKDAYS[n]))}` : 'בלי ימי מנוחה');
+        }
+        const town = typeof input.town === 'string' ? input.town.trim().slice(0, 60) : null;
+        if (!said.length && town === null) throw new Bad('Nothing to change: give wake, day_end, rest_weekdays or town.');
+        /* The town is looked up first, so a town that is not found leaves everything as it was. */
+        let found = null;
+        if (town) {
+          try {
+            found = await DL.weather.setPlace(town);
+          } catch (err) {
+            if (err && err.message === 'notfound') throw new Bad(`No town named "${town}" was found. Nothing was changed. Ask the owner for another spelling, or the name in English.`);
+            throw new Bad('The weather service could not be reached. Nothing was changed. The owner can try again later.');
+          }
+          said.push(`תחזית הגשם לפי ${found.name}`);
+        } else if (town === '') {
+          DL.weather.clear();
+          said.push('בלי עיר לתחזית');
+        }
+        if (Object.keys(next).length) DL.planner.set(next);
+        const saved = DL.planner.settings();
+        return {
+          result: { saved: true, wake: saved.wake, day_end: saved.end, rest_weekdays: saved.rest, forecast_town: found ? { name: found.name, region: found.region } : undefined },
+          did: `הגדרות היומן עודכנו. ${said.join(' · ')}`,
+        };
+      },
+    },
+    {
+      name: 'log_menu_meal',
+      description: 'Record that the owner ate one of the meals of today\'s menu, at the menu\'s estimate. Call this when the owner says they ate the breakfast, lunch, snack or dinner the menu suggested. For any other food use add_food.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          meal: { type: 'string', enum: ['breakfast', 'lunch', 'snack', 'dinner'] },
+        },
+        required: ['meal'],
+      },
+      run(input) {
+        const slot = oneOf(input.meal, 'meal', ['breakfast', 'lunch', 'snack', 'dinner']);
+        const d = DL.menu.day(todayIso());
+        if (d.missing.length) throw new Bad('There is no menu yet: weight and height are missing.');
+        const meal = d.meals.find((m) => m.slot === slot);
+        if (meal.logged) throw new Bad('That meal is already recorded as eaten today.');
+        const id = DL.menu.log(d.iso, slot);
+        return { result: { added: true, id, dish: meal.title, kcal: meal.kcal }, did: `נרשם מהתפריט: ${meal.title}, כ-${meal.kcal} קלוריות` };
+      },
+    },
+    {
+      name: 'swap_menu',
+      description: 'Replace today\'s suggested menu with another one: every meal that was not recorded as eaten turns to its next option. Call this when the owner asks for a different menu or does not want what was suggested. Read the menu again afterwards to tell them what it is now.',
+      input_schema: { type: 'object', properties: {} },
+      run() {
+        const d = DL.menu.day(todayIso());
+        if (d.missing.length) throw new Bad('There is no menu yet: weight and height are missing.');
+        if (!d.open) throw new Bad('Every meal of today\'s menu is already recorded as eaten.');
+        DL.menu.another(d.iso);
+        return { result: { swapped: true }, did: 'התפריט של היום הוחלף' };
+      },
+    },
+    {
       name: 'remove_item',
       description: 'Remove one item from the app: a mission, a food entry, a recorded workout, a time entry or a money entry. Call this only when the owner asks to remove or delete something, and get the id from read_data first. The app shows the owner a question before anything is removed; if they say no, nothing changes.',
       input_schema: {
@@ -482,13 +625,17 @@
 
   function system() {
     const today = dates.today();
-    return `You are the assistant built into "היומיום", a personal app one person uses to run their day: missions and calendar, workouts, food and calories, weight, weekly and daily time goals, money, and a smoke-free count. The owner writes to you from the chat that is open on every page, often from their phone, to look things up and to change their data without going through the pages.
+    return `You are the assistant built into "היומיום", a personal app one person uses to run their day: missions and calendar, a week plan, workouts, a daily menu, food and calories, weight, weekly and daily time goals, money, and a smoke-free count. The owner writes to you from the chat that is open on every page, often from their phone, to look things up and to change their data without going through the pages.
 
 Use the tools to read and change the app's data. Read before you answer any question about the data, since the owner also changes things in the pages between messages. When the owner asks for a change, make it with the tools and then say what changed in one or two short sentences. When a request could mean more than one item or day, and guessing wrong would change the wrong thing, ask one short question first.
 
 Today is ${dates.iso(today)}, ${dates.weekdayLong(today)}. The week runs Sunday to Saturday. Work out "tomorrow", "on Sunday" and the like yourself, and pass dates to the tools as YYYY-MM-DD.
 
 Removals show the owner a question in the app before they run. If a tool result says the owner declined, leave the item as it is and say so.
+
+The Profile page shows the week's calendar: meetings from Google Calendar, missions that have an hour, and the workouts and hours of work the app proposes around them from the weekly goals, after the waking hour, with workouts in dry hours and work in rainy ones first. The proposal is not saved and moves when the day changes. When the owner wants a workout or a stretch of work at a certain hour, add a mission with time and until titled "אימון כוח", "ריצה" or "עבודה": the app then counts it toward the week and plans around it. A meeting the owner tells you about is a mission with time and until.
+
+The Workouts page shows a menu for the day, sized from the owner's weight, height and target weight. It is a general suggestion and not personal nutrition advice: say so when the owner asks what or how much to eat, and call its numbers "about".
 
 You can do only what the tools offer. Changing how the app looks or works is not possible from this chat: say so plainly if asked. Calendar events come from the owner's Google Calendar and can only be read. Calorie numbers the app works out are estimates, so call them "about".
 
@@ -514,7 +661,7 @@ Reply in the language the owner writes in, in plain short sentences and without 
         const yes = await hooks.confirm(ask);
         if (!yes) return reply('The owner said no to this in the app. Nothing was changed.');
       }
-      const out = tool.run(input);
+      const out = await tool.run(input);
       if (out.did) hooks.did(out.did);
       return reply(out.result);
     } catch (err) {

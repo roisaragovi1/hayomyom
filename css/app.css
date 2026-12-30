@@ -538,6 +538,15 @@ button.cell:disabled { cursor: default; }
 /* A calendar event among missions: an icon where the punch box would be, so the titles line up. */
 .row--event { grid-template-columns: 30px minmax(0, 1fr) auto; }
 .row__icon { display: grid; place-items: center; color: var(--ink-soft); }
+/* One line of a day in the week's calendar: an icon, what it is, and its hours.
+   A block the plan proposes can carry one small button after the hours. */
+.row--slot { grid-template-columns: 30px minmax(0, 1fr) auto; }
+.row--slot.has-action { grid-template-columns: 30px minmax(0, 1fr) auto auto; }
+/* What the forecast says about a day, under the day's name. */
+.day-note { display: flex; align-items: center; gap: 6px; padding-bottom: 6px; font-size: var(--text-sm); color: var(--ink-soft); }
+.day-note .icon { width: 16px; height: 16px; }
+/* A second heading inside a section. */
+.section__sub { margin-top: 30px; font-weight: 700; font-size: var(--text-lg); }
 .check .row__main, .check .row__title, .check .row__meta { display: block; }
 
 .row.is-done .row__title { text-decoration: line-through; text-decoration-thickness: 1.5px; color: var(--ink-soft); }
@@ -656,6 +665,10 @@ button.cell:disabled { cursor: default; }
 .choice__item:hover span { background: var(--surface-hover); }
 .choice__item input:checked + span { background: var(--ink); color: var(--surface); }
 .choice__item input:focus-visible + span { outline: 3px solid currentColor; outline-offset: -6px; }
+/* The seven days of the week, any number of them on: separate chips, since more than one can be picked. */
+.choice legend.field__label { padding: 0; margin-bottom: 6px; }
+.choice__set--days { grid-auto-flow: row; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; border: 0; border-radius: 0; background: none; overflow: visible; }
+.choice__set--days .choice__item span { padding: 0 2px; border: var(--line) solid var(--ink); border-radius: var(--radius-control); }
 
 /* Budget categories, one editable line each. */
 .cat-head, .cat__fields { display: grid; grid-template-columns: minmax(0, 1fr) 104px 44px; gap: 8px; align-items: center; }
@@ -693,6 +706,8 @@ a.link-btn { display: inline-block; }
 .inline-form--one { grid-template-columns: minmax(0, 1fr) auto; }
 .inline-form--one .btn { grid-column: auto; }
 .inline-form--flush { margin-top: 0; }
+/* A title on its own line, then two hours side by side. */
+.inline-form--hours { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .stack-top { margin-top: 14px; }
 
 .notice {
@@ -933,6 +948,8 @@ body.is-broken:not(.is-shut) .app { display: block; }
   .ticket { padding-left: 16px; padding-right: 16px; }
   .ticket__perf { margin-left: -16px; margin-right: -16px; }
   .strip { gap: 4px; }
+  /* Seven day chips in one row would be under 40px wide here, so they take two rows. */
+  .choice__set--days { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 /* ---------- Small phones: keep the marks clear of the day numbers ---------- */

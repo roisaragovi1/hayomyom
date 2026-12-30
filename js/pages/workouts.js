@@ -1,5 +1,5 @@
 /* Workouts: the week's count, the workout itself with its effort ladder,
-   and what goes with it: the day's calories, steps and weight. */
+   and what goes with it: the day's menu, calories, steps and weight. */
 (function (DL) {
   'use strict';
 
@@ -222,12 +222,57 @@
     return `<p class="error" role="alert" tabindex="-1" data-key="note-photo">${ui.icon('alert')}<span>${esc(DL.claude.explain(p.problem))} אפשר לצלם שוב או להוסיף ידנית.</span></p>`;
   }
 
+  /* ---------- The day's menu: four meals sized to the owner's weight, height and target ---------- */
+
+  const AIMS = {
+    lose: (t) => `בירידה מתונה אל ${kilos(t.targetKg != null ? t.targetKg : t.kg)}`,
+    keep: (t) => (t.held ? `לשמירה על המשקל (מתחת ל-${ltr(`BMI ${DL.menu.BMI_LOW}`)} התפריט לא מכוון לירידה)` : 'לשמירה על המשקל'),
+    gain: (t) => (t.targetKg != null ? `בעלייה מתונה אל ${kilos(t.targetKg)}` : 'בעלייה מתונה'),
+  };
+
+  function menuSection() {
+    const d = DL.menu.day(todayIso());
+    if (d.missing.length) {
+      const lack = d.missing.length === 2 ? 'חסרים משקל וגובה: מוסיפים אותם' : `חסר ${d.missing[0] === 'weight' ? 'משקל' : 'גובה'}: מוסיפים אותו`;
+      return ui.section({
+        title: 'תפריט היום',
+        id: 'wk-menu',
+        body: `<p class="empty">התפריט נבנה לפי משקל, גובה ומשקל יעד. ${lack} בסעיף הגוף, בהמשך העמוד.</p>`,
+      });
+    }
+    const t = d.target;
+    const rows = d.meals.map((m) => `<li class="row row--actions">
+        <div class="row__main">
+          <p class="row__title">${esc(m.title)}</p>
+          <p class="row__meta"><strong>${m.slotName}</strong>${m.parts.length ? ` · ${m.parts.map(esc).join(', ')}` : ''}</p>
+        </div>
+        <p class="row__value">${about(m.kcal)}</p>
+        ${m.logged
+          ? '<p class="row__status">נרשם</p>'
+          : `<button type="button" class="btn btn--quiet btn--small" data-action="menu-eat" data-slot="${m.slot}" data-key="menu-eat-${m.slot}" aria-label="${esc(m.title)}: נאכל, להוסיף לקלוריות היום">נאכל</button>`}
+      </li>`).join('');
+    return ui.section({
+      title: 'תפריט היום',
+      aside: `${about(d.kcal)} קלוריות`,
+      id: 'wk-menu',
+      body: `<p class="section__intro">לפי משקל ${kilos(t.kg)}, גובה ${count(t.heightCm)} ס״מ (${ltr(`BMI ${t.bmi}`)}) ${t.sessions === 0 ? 'בלי אימונים קבועים' : t.sessions === 1 ? 'ואימון אחד בשבוע' : `ו-${ltr(String(t.sessions))} אימונים בשבוע`}. היעד היומי, ${AIMS[t.aim](t)}: ${about(t.kcal)} קלוריות ו${about(t.protein)} גרם חלבון.</p>
+        <ul>${rows}</ul>
+        ${noticeFor('menu')}
+        <div class="btn-row">
+          <button type="button" class="btn btn--quiet" data-action="menu-another" data-key="act-menu"${d.open ? '' : ' disabled'}>תפריט אחר להיום</button>
+        </div>
+        <p class="section__intro">הצעה כללית לפי נוסחאות מקובלות, לא ייעוץ תזונה אישי. הכמויות והקלוריות הן הערכה${t.exact ? '' : ', וגיל ונוסחת חישוב בסעיף הגוף ידייקו אותה'}. לחיצה על ״נאכל״ מוסיפה את הארוחה לקלוריות היום.</p>`,
+    });
+  }
+
+  const FOOD_SOURCES = { photo: 'הערכה מתמונה', menu: 'מהתפריט, הערכה' };
+
   function caloriesSection() {
     const iso = todayIso();
     const day = energy.day(iso);
     const list = food.on(iso);
     const rows = list.map((e) => `<li class="row row--actions">
-        <div class="row__main"><p class="row__title">${esc(e.name)}</p>${e.source === 'photo' ? '<p class="row__meta">הערכה מתמונה</p>' : ''}</div>
+        <div class="row__main"><p class="row__title">${esc(e.name)}</p>${FOOD_SOURCES[e.source] ? `<p class="row__meta">${FOOD_SOURCES[e.source]}</p>` : ''}</div>
         <p class="row__value">${count(e.kcal)}</p>
         <button type="button" class="icon-btn" data-action="food-remove" data-id="${esc(e.id)}" data-key="food-rm-${esc(e.id)}" aria-label="הסרת ${esc(e.name)}">${ui.icon('remove')}</button>
       </li>`).join('');
@@ -412,6 +457,7 @@
       </div>
       <div class="page__lists">
         ${sum.active ? nowSection(sum.active) : nextSection()}
+        ${menuSection()}
         ${caloriesSection()}
         ${bodySection()}
         ${historySection(sum)}
@@ -501,6 +547,28 @@
       if (!item) return DL.app.render();
       DL.app.focus(`food-rm-${item.id}`);
       return food.add(item);
+    },
+    /* A meal of the menu was eaten: it joins the day's food at the menu's estimate. */
+    'menu-eat'({ data }) {
+      const today = DL.menu.day(todayIso());
+      const meal = today.meals && today.meals.find((m) => m.slot === data.slot);
+      if (!meal || meal.logged) return;
+      const idValue = DL.store.id('fd');
+      state.notice = { area: 'menu', text: `נרשם: ${meal.title}, כ-${Math.round(meal.kcal).toLocaleString('en-US')} קלוריות.`, undo: 'undo-menu-eat', id: idValue, slot: data.slot };
+      DL.app.focus('act-undo');
+      DL.menu.log(todayIso(), data.slot, idValue);
+    },
+    'undo-menu-eat'() {
+      const n = state.notice;
+      state.notice = null;
+      if (!n || !n.id) return DL.app.render();
+      DL.app.focus(`menu-eat-${n.slot}`);
+      return food.remove(n.id);
+    },
+    'menu-another'() {
+      state.notice = null;
+      DL.app.focus('act-menu');
+      DL.menu.another(todayIso());
     },
     'undo-food-add'() {
       const idValue = state.notice && state.notice.id;
