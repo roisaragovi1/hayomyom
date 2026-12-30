@@ -7,12 +7,11 @@
   const { dates, esc, ui, plural, ltr, profile, podcast } = DL;
   const SHOWN = 5;
 
-  /* restore: a backup file that was read and waits for a yes; backup: the last line said about backups.
-     claude: the last line said about the Claude key: { text } | { error } | { checking: true }. */
+  /* claude: the last line said about the Claude key: { text } | { error } | { checking: true }. */
   /* pin: the calendar shows a "set it in Google Calendar" button on each proposed block.
      planForm: the calendar's settings are open. planBusy: a town is being looked up. */
   const state = {
-    all: {}, restore: null, backup: null, claude: null, car: false, carNote: '',
+    all: {}, claude: null, car: false, carNote: '',
     pin: false, planForm: false, planDraft: null, planError: '', planField: '', planNote: '', planBusy: false,
     /* Adding to Google Calendar: the line being added, the last one that failed, and the events added in this visit. */
     adding: '', addError: null, added: [],
@@ -23,8 +22,8 @@
   const home = { offer: null, asking: false, done: false, said: '' };
   const inWindow = window.matchMedia('(display-mode: standalone)');
   const installed = () => inWindow.matches || navigator.standalone === true;
-  const BACKUP_KEY = 'daily-life:backup-at';
-  const MAX_FILE = 5 * 1024 * 1024;
+  /* The app used to keep the time of the last backup file. There are no backup files any more. */
+  try { localStorage.removeItem('daily-life:backup-at'); } catch (err) { /* no storage */ }
 
   const pad = (n) => String(n).padStart(2, '0');
   const minutes = (seconds) => `${Math.max(1, Math.round(seconds / 60))} דק׳`;
@@ -475,16 +474,30 @@
     const how = device
       ? 'במכשיר הזה האפליקציה נפתחת בטביעת אצבע או בנעילת המסך, וננעלת אחרי חמש דקות מחוץ למסך.'
       : 'במכשיר הזה אין טביעת אצבע שהדפדפן יכול לבקש, ולכן הכניסה היא עם Google, ושוב אחרי חמש דקות מחוץ למסך.';
+    /* The profile in the Google account (sync.js). What has to be done about it is asked at the top of every page. */
+    const copy = DL.sync.info();
+    const plain = 'בלי הצפנה: הנעילה סוגרת את העמודים, לא את מה ששמור בדפדפן.';
+    let kept;
+    if (!copy.able) {
+      kept = `נשמרים בדפדפן הזה בלבד, ${plain}`;
+    } else if (!copy.linked) {
+      kept = `נשמרים בינתיים רק בדפדפן הזה, ${plain} אחרי החיבור לחשבון Google, בראש העמוד, הם נשמרים גם שם, וכל מכשיר שנכנסים בו מקבל את אותו פרופיל.`;
+    } else {
+      const last = copy.waiting ? ' יש שינויים שעוד לא נשמרו בחשבון.'
+        : copy.at ? ` סנכרון אחרון: ${esc(dates.relative(copy.at))}, ${ltr(dates.time(copy.at))}.` : '';
+      kept = `פרופיל אחד, בחשבון Google שלך: נשמר ב-Google Drive, בתיקייה שרק האפליקציה הזאת רואה, וכל מכשיר שנכנסים בו עם החשבון מקבל אותו. עותק נשמר גם בדפדפן הזה, ${plain}${last}`;
+    }
     return ui.section({
       title: 'חשבון',
+      id: 'account',
       body: `<dl>
         <div class="row">
           <dt class="row__main"><p class="row__title">כניסה</p><p class="row__meta">${name}${how}</p></dt>
           <dd class="row__status">${device ? 'טביעת אצבע' : 'Google'}</dd>
         </div>
         <div class="row">
-          <dt class="row__main"><p class="row__title">הנתונים</p><p class="row__meta">נשמרים בדפדפן הזה בלבד, בלי הצפנה: הנעילה סוגרת את העמודים, לא את הקובץ שבדפדפן. בין מכשירים הם עוברים רק דרך קובץ גיבוי.</p></dt>
-          <dd class="row__status">במכשיר הזה</dd>
+          <dt class="row__main"><p class="row__title">הנתונים</p><p class="row__meta">${kept}</p></dt>
+          <dd class="row__status">${copy.linked ? 'בחשבון Google' : 'במכשיר הזה'}</dd>
         </div>
       </dl>
       <div class="btn-row">
@@ -492,6 +505,17 @@
       </div>`,
     });
   }
+
+  /* The profile was sent or fetched on its own time. Only this section is redrawn then, as with the home screen. */
+  if (DL.sync) DL.sync.subscribe(() => {
+    const section = document.getElementById('account');
+    if (!section) return;
+    const held = section.contains(document.activeElement);
+    section.outerHTML = account();
+    if (!held) return;
+    const next = document.querySelector('#account [data-key="act-lock"]');
+    if (next) next.focus({ preventScroll: true });
+  });
 
   /* ---------- Claude: the key that runs the chat and the meal photos ---------- */
 
@@ -537,7 +561,7 @@
       aside: connected ? 'מחובר' : 'לא מחובר',
       id: 'claude',
       body: `<p class="section__intro">${intro}</p>${body}
-        <p class="section__intro">המפתח נשמר רק בדפדפן הזה, ולכן בכל מכשיר מדביקים אותו מחדש. הוא לא נכנס לקובץ הגיבוי. מה שנכתב בצ׳אט, הנתונים שהצ׳אט קורא ותמונות הארוחות נשלחים ל-Anthropic, והשימוש מחויב בחשבון ה-API שלך.</p>`,
+        <p class="section__intro">המפתח נשמר רק בדפדפן הזה, ולכן בכל מכשיר מדביקים אותו מחדש. הוא לא חלק מהפרופיל שבחשבון Google. מה שנכתב בצ׳אט, הנתונים שהצ׳אט קורא ותמונות הארוחות נשלחים ל-Anthropic, והשימוש מחויב בחשבון ה-API שלך.</p>`,
     });
   }
 
@@ -562,78 +586,6 @@
     });
   }
 
-  /* ---------- Backup to a file ---------- */
-
-  const stamp = (d) => `${dates.dayMonth(d)} ${d.getFullYear()}, ${ltr(dates.time(d))}`;
-
-  function lastBackup() {
-    let at = null;
-    try { at = localStorage.getItem(BACKUP_KEY); } catch (err) { /* no storage */ }
-    const d = at ? new Date(at) : null;
-    return d && !Number.isNaN(d.getTime()) ? d : null;
-  }
-
-  /* "12 תנועות, 5 משימות ו-3 אימונים" */
-  function holds(s) {
-    const list = [];
-    const add = (n, one, many) => { if (n) list.push(plural(n, one, many)); };
-    add(s.finance.transactions.length, 'תנועה אחת', 'תנועות');
-    add(s.missions.length, 'משימה אחת', 'משימות');
-    add(s.workouts.sessions.length, 'אימון אחד', 'אימונים');
-    add(s.podcast ? s.podcast.done.length : 0, 'פרק אחד', 'פרקים');
-    return list.length ? `בגיבוי: ${DL.join(list)}.` : 'בגיבוי אין תנועות, משימות, אימונים או פרקים.';
-  }
-
-  function backup() {
-    const last = lastBackup();
-    const r = state.restore;
-    const said = state.backup;
-    let body;
-    if (r) {
-      body = `<div class="ask" role="group" aria-labelledby="ask-restore">
-        <p class="ask__text" id="ask-restore">להחליף את כל הנתונים בגיבוי${r.savedAt ? ` מ-${esc(stamp(r.savedAt))}` : ''}?</p>
-        <p class="ask__more">${esc(holds(r.state))} כל מה שיש עכשיו באפליקציה נמחק, ואי אפשר לבטל את זה.</p>
-        <p class="ask__actions">
-          <button type="button" class="btn btn--quiet btn--small" data-action="restore-cancel" data-key="act-restore-cancel">להשאיר את מה שיש</button>
-          <button type="button" class="btn btn--quiet btn--small" data-action="restore-confirm" data-key="act-restore-confirm">לשחזר מהגיבוי</button>
-        </p>
-      </div>`;
-    } else {
-      const line = said && said.error
-        ? `<p class="error" role="alert" tabindex="-1" data-key="note-backup">${ui.icon('alert')}<span>${esc(said.error)}</span></p>`
-        : said ? `<p class="notice" role="status" tabindex="-1" data-key="note-backup"><span>${esc(said.text)}</span></p>` : '';
-      body = `${line}
-        <div class="btn-row">
-          <button type="button" class="btn btn--quiet" data-action="backup-save" data-key="act-backup">הורדת גיבוי</button>
-          <button type="button" class="btn btn--quiet" data-action="restore-open" data-key="act-restore">שחזור מקובץ</button>
-        </div>
-        <input type="file" id="f-restore" accept="application/json,.json" data-change="restore-pick" hidden>`;
-    }
-    return ui.section({
-      title: 'גיבוי',
-      aside: last ? `הורדה אחרונה: ${esc(dates.relative(last))}` : 'עוד לא הורד גיבוי',
-      body: `<p class="section__intro">הנתונים שמורים רק בדפדפן הזה. קובץ גיבוי מחזיר אותם לכאן, או מעביר אותם לדפדפן אחר.</p>${body}`,
-      id: 'backup',
-    });
-  }
-
-  function saveFile(name, text) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  const say = (line) => {
-    state.backup = line;
-    DL.app.focus('note-backup');
-    DL.app.render();
-  };
-
   function render() {
     return `<div class="page">
       <div class="page__card">
@@ -657,7 +609,6 @@
         ${homeScreen()}
         ${car()}
         ${claudeSection()}
-        ${backup()}
         ${account()}
         ${ui.dataNote()}
       </div>
@@ -782,52 +733,6 @@
       };
       Promise.resolve().then(() => asked.prompt()).then((shown) => asked.userChoice || shown).then(answered, () => answered(null));
     },
-    'backup-save'() {
-      const file = DL.store.backup();
-      const name = `daily-life-backup-${dates.iso(dates.today())}.json`;
-      saveFile(name, JSON.stringify(file, null, 2));
-      try { localStorage.setItem(BACKUP_KEY, file.savedAt); } catch (err) { /* no storage */ }
-      say({ text: `קובץ הגיבוי ${name} נשלח להורדה בדפדפן.` });
-    },
-    'restore-open'({ el }) {
-      state.backup = null;
-      el.closest('.section').querySelector('#f-restore').click();
-    },
-    /* A file was chosen: read and check it, then ask before anything is replaced. */
-    'restore-pick'({ el }) {
-      const file = el.files && el.files[0];
-      if (!file) return;
-      if (file.size > MAX_FILE) {
-        say({ error: 'הקובץ הזה גדול מדי כדי להיות גיבוי של היומיום.' });
-        return;
-      }
-      file.text().then((text) => {
-        const read = DL.store.readBackup(text);
-        if (read.problem) {
-          say({ error: read.problem === 'broken'
-            ? 'קובץ הגיבוי הזה פגום, ואי אפשר לשחזר ממנו. שום דבר לא השתנה.'
-            : 'הקובץ הזה אינו גיבוי של היומיום. צריך לבחור קובץ שהורד מכאן.' });
-          return;
-        }
-        state.backup = null;
-        state.restore = read;
-        DL.app.focus('act-restore-cancel');
-        DL.app.render();
-      }, () => say({ error: 'קריאת הקובץ נכשלה. אפשר לנסות שוב.' }));
-    },
-    'restore-cancel'() {
-      state.restore = null;
-      DL.app.focus('act-restore');
-      DL.app.render();
-    },
-    'restore-confirm'() {
-      const r = state.restore;
-      state.restore = null;
-      state.all = {};
-      state.backup = { text: `הנתונים שוחזרו מהגיבוי${r.savedAt ? ` מ-${stamp(r.savedAt)}` : ''}.` };
-      DL.app.focus('note-backup');
-      if (!DL.store.replace(r.state)) say({ error: 'קובץ הגיבוי הזה פגום, ואי אפשר לשחזר ממנו. שום דבר לא השתנה.' });
-    },
   };
 
   const forms = {
@@ -930,8 +835,6 @@
     tick,
     enter() {
       state.all = {};
-      state.restore = null;
-      state.backup = null;
       state.claude = null;
       state.carNote = '';
       state.pin = false;

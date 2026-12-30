@@ -2,7 +2,7 @@
    The app has no server of its own, so requests go straight from this browser to
    api.anthropic.com with the owner's own API key. The key is typed in by the owner on the
    profile page and kept in its own place in this browser: it is not part of the app's data,
-   so it never reaches a backup file, and it is not written anywhere in the code.
+   so it never reaches the copy in the Google account, and it is not written anywhere in the code.
    To move to the official SDK later, this file is the only one that changes. */
 (function (DL) {
   'use strict';

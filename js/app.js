@@ -15,7 +15,7 @@
 
   /* Every file of the app has to have arrived. With one missing (a dropped connection) the app
      says so and stays shut: it never opens half drawn, and never without its door. */
-  const whole = Boolean(DL.store && DL.dates && DL.pages && (ONLY || (lock && DL.planner && DL.weather && DL.menu)) && ROUTES.every((id) => DL.pages[id]));
+  const whole = Boolean(DL.store && DL.dates && DL.pages && (ONLY || (lock && DL.sync && DL.planner && DL.weather && DL.menu)) && ROUTES.every((id) => DL.pages[id]));
   if (!whole) {
     document.body.classList.add('is-broken');
     document.title = 'היומיום';

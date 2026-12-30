@@ -253,15 +253,15 @@
     if (!(opts && opts.quiet)) listeners.forEach((fn) => fn(state));
   }
 
-  /* ---------- Backup file ---------- */
+  /* ---------- The whole of it as one copy: what the profile in the Google account holds (sync.js) ---------- */
 
   const APP = 'daily-life';
 
   DL.store = {
     get: () => state,
-    /* Everything the app keeps, as one object to write to a file. Keys for outside services are not part of it. */
+    /* Everything the app keeps, as one object. Keys for outside services are not part of it. */
     backup: () => ({ app: APP, format: 2, savedAt: new Date().toISOString(), state }),
-    /* The state inside a backup file's text, or a reason it cannot be used: 'not-ours' | 'broken'. */
+    /* The state inside a copy's text, or a reason it cannot be used: 'not-ours' | 'broken'. */
     readBackup(text) {
       let file;
       try { file = JSON.parse(text); } catch (err) { return { problem: 'not-ours' }; }
@@ -276,7 +276,9 @@
       const savedAt = new Date(file.savedAt);
       return { state: next, savedAt: Number.isNaN(savedAt.getTime()) ? null : savedAt };
     },
-    /* Put a checked backup in place of everything here. */
+    /* True while nothing was ever entered here: the data is as a new copy starts. */
+    untouched: () => JSON.stringify(state) === JSON.stringify(complete(fresh())),
+    /* Put a checked copy in place of everything here. */
     replace(next) {
       const copy = JSON.parse(JSON.stringify(next));
       if (!usable(copy)) return false;

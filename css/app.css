@@ -746,6 +746,13 @@ a.link-btn { display: inline-block; }
   border-radius: var(--radius-control);
   background: var(--surface);
 }
+/* The line about the profile in the Google account stands between the page's title and the page. */
+.sync { margin-bottom: 14px; }
+.sync .ask { margin-top: 0; }
+/* On a computer the line spans both columns: its sentences keep a readable length. */
+.sync .ask__text, .sync .ask__more, .sync .error > span, .sync .notice > span { max-width: 68ch; }
+.sync .ask__text:focus, .sync .error:focus, .sync .notice:focus { outline: none; }
+.sync .ask__text:focus-visible, .sync .error:focus-visible, .sync .notice:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; border-radius: 4px; }
 /* Inside a section the question sits close under the line it belongs to. */
 .section .ask, .section > .notice, .section > .error { margin-top: 12px; }
 .section > .btn-row { margin-top: 14px; }

@@ -97,7 +97,11 @@
     const outside = [];
     if (DL.calendar && DL.calendar.info().connected) outside.push('יומן Google מחובר: האפליקציה קוראת אותו, ומוסיפה אליו רק אירוע שנבחר.');
     if (DL.claude && DL.claude.hasKey()) outside.push('Claude מחובר: מה שנכתב בצ׳אט ותמונות של ארוחות נשלחים ל-Anthropic.');
-    return `<p class="note">הנתונים שלך, שמורים רק בדפדפן הזה. ${outside.length ? outside.join(' ') : 'שום שירות חיצוני לא מחובר.'}</p>`;
+    /* The one profile in the owner's Google account (sync.js), once this browser is tied to it. */
+    const kept = DL.sync && DL.sync.info().linked
+      ? 'הנתונים שלך, שמורים בדפדפן הזה ובחשבון Google שלך.'
+      : 'הנתונים שלך, שמורים רק בדפדפן הזה.';
+    return `<p class="note" data-kept>${kept} ${outside.length ? outside.join(' ') : 'שום שירות חיצוני אחר לא מחובר.'}</p>`;
   }
 
   function inDays(n) {
