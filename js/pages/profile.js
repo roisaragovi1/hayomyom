@@ -17,6 +17,12 @@
     /* Adding to Google Calendar: the line being added, the last one that failed, and the events added in this visit. */
     adding: '', addError: null, added: [],
   };
+  /* Installing to the home screen. offer: the browser's own offer to install, kept until it is asked for
+     (only a browser that can install the app this way makes one). done: it was installed in this visit.
+     said: the last line said about it. Kept apart from `state`: the offer outlives a visit to the page. */
+  const home = { offer: null, asking: false, done: false, said: '' };
+  const inWindow = window.matchMedia('(display-mode: standalone)');
+  const installed = () => inWindow.matches || navigator.standalone === true;
   const BACKUP_KEY = 'daily-life:backup-at';
   const MAX_FILE = 5 * 1024 * 1024;
 
@@ -373,6 +379,59 @@
     });
   }
 
+  /* ---------- On the home screen ---------- */
+
+  function homeScreen() {
+    const there = installed();
+    const can = Boolean(home.offer) && !there;
+    let meta = 'כדי להוסיף אותה למסך הבית: בתפריט של הדפדפן, או בכפתור השיתוף באייפון, בוחרים בהוספה למסך הבית.';
+    if (there) meta = 'נפתחת מהסמל שבמסך הבית, בחלון משלה.';
+    else if (home.done) meta = 'הסמל ״היומיום״ נמצא במסך הבית. האפליקציה נפתחת ממנו בחלון משלה, עם אותם נתונים שבדפדפן הזה.';
+    else if (can) meta = 'אפשר להתקין אותה במסך הבית. היא נפתחת מסמל משלה ובחלון משלה, עם אותם נתונים שבדפדפן הזה.';
+    const said = !there && home.done ? 'האפליקציה הותקנה.' : home.said;
+    return ui.section({
+      title: 'מסך הבית',
+      id: 'home-screen',
+      body: `<dl>
+        <div class="row">
+          <dt class="row__main"><p class="row__title">האפליקציה</p><p class="row__meta">${meta}</p></dt>
+          <dd class="row__status">${there || home.done ? 'מותקנת' : 'בדפדפן'}</dd>
+        </div>
+      </dl>
+      ${said ? `<p class="notice" role="status" tabindex="-1" data-key="note-home"><span>${esc(said)}</span></p>` : ''}
+      ${can ? `<div class="btn-row">
+        <button type="button" class="btn btn--quiet" data-action="install" data-key="act-install">התקנה במסך הבית</button>
+      </div>` : ''}`,
+    });
+  }
+
+  /* The browser's offer, and its answer, arrive on their own time. Only this section is redrawn then:
+     a redraw of the whole page would empty a field that is being typed in. */
+  function redrawHome() {
+    const section = document.getElementById('home-screen');
+    if (!section) return;
+    const held = section.contains(document.activeElement);
+    section.outerHTML = homeScreen();
+    if (!held) return;
+    const next = document.querySelector('#home-screen [data-key="act-install"], #home-screen [data-key="note-home"]');
+    if (next) next.focus({ preventScroll: true });
+  }
+
+  window.addEventListener('beforeinstallprompt', (event) => {
+    /* The browser's own banner stays away; the offer waits behind the button. */
+    event.preventDefault();
+    home.offer = event;
+    redrawHome();
+  });
+  window.addEventListener('appinstalled', () => {
+    home.offer = null;
+    home.done = true;
+    home.said = '';
+    redrawHome();
+  });
+  /* A computer's browser moves the open page into the app's window once it is installed. */
+  if (inWindow.addEventListener) inWindow.addEventListener('change', redrawHome);
+
   /* ---------- In the car ---------- */
 
   /* The car screen's full address, read from where the app is served and never written down here. */
@@ -595,6 +654,7 @@
           key: 'missions', title: 'משימות שבוצעו', items: profile.doneMissions(), row: missionRow,
           empty: 'עוד אין משימות שבוצעו. הן מסומנות בעמוד משימות.',
         })}
+        ${homeScreen()}
         ${car()}
         ${claudeSection()}
         ${backup()}
@@ -708,6 +768,20 @@
       copy.then(() => done('הכתובת הועתקה.'), () => done('ההעתקה לא הצליחה. אפשר לסמן את הכתובת ולהעתיק אותה ביד.'));
     },
     'lock-now'() { DL.lock.shut(); },
+    /* The browser asks in its own window; the answer decides what the section says next. */
+    install() {
+      const asked = home.offer;
+      if (!asked || home.asking) return;
+      home.asking = true;
+      const answered = (choice) => {
+        home.asking = false;
+        home.offer = null;
+        if (choice && choice.outcome === 'accepted') home.done = true;
+        else home.said = 'ההתקנה לא אושרה. אפשר להוסיף את האפליקציה גם מהתפריט של הדפדפן.';
+        redrawHome();
+      };
+      Promise.resolve().then(() => asked.prompt()).then((shown) => asked.userChoice || shown).then(answered, () => answered(null));
+    },
     'backup-save'() {
       const file = DL.store.backup();
       const name = `daily-life-backup-${dates.iso(dates.today())}.json`;
@@ -870,6 +944,7 @@
       state.planField = '';
       state.planNote = '';
       state.planBusy = false;
+      home.said = '';
       /* The rain forecast is read again when it is missing or a few hours old. */
       weather.ensure();
       /* Sent here by the gate's "to the instructions": the car section opens with its steps, in view. */

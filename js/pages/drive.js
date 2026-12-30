@@ -75,7 +75,7 @@
         ${hint ? `<p class="drive__hint" role="status">${esc(hint)}</p>` : ''}
         ${buttons}
         <p class="drive__out">
-          <a class="link-btn" href="../">לאפליקציה</a>
+          <a class="link-btn" href="../index.html">לאפליקציה</a>
           ${offer && !installed() ? '<button type="button" class="link-btn" data-action="install" data-key="act-install">התקנה במסך הבית</button>' : ''}
         </p>
       </div>
