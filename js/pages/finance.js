@@ -7,9 +7,9 @@
   const SHOWN = 6;
   const MAX_CATEGORIES = 12;
 
-  /* One form is open at a time: add | budget | aside | goal | bill. */
+  /* One form is open at a time: add | budget | aside | goal | bill | balance | expected. */
   const state = {
-    day: null, form: null, billId: null, showAll: false,
+    day: null, form: null, billId: null, expId: null, showAll: false,
     error: '', errorField: '', notice: null, draft: null,
   };
   const bad = () => (state.error ? state.errorField : '');
@@ -18,9 +18,10 @@
 
   const noticeFor = (area) => (state.notice && state.notice.area === area ? ui.notice(state.notice) : '');
 
-  function open(form, focusKey, billId) {
+  function open(form, focusKey, billId, expId) {
     state.form = form;
     state.billId = billId || null;
+    state.expId = expId || null;
     state.error = '';
     state.draft = null;
     state.notice = null;
@@ -31,6 +32,7 @@
   function close(focusKey) {
     state.form = null;
     state.billId = null;
+    state.expId = null;
     state.error = '';
     state.draft = null;
     if (focusKey) DL.app.focus(focusKey);
@@ -185,6 +187,158 @@
       }
     }
     return ui.section({ title, aside, body, id: 'fin-list' });
+  }
+
+  /* ---------- The bank account, as the owner typed it ---------- */
+
+  const signedMoney = (e) => (e.kind === 'in' ? money(e.amount, { plus: true }) : money(-e.amount));
+  /* Keeps a row with no button in line with the rows that have one. */
+  const NO_BUTTON = '<span class="icon-btn icon-btn--none" aria-hidden="true"></span>';
+
+  /* A phone's number keyboard has no minus key, so the sign is a choice of its own. */
+  function balanceForm(a) {
+    const d = state.draft || (a.has ? { sign: a.balance < 0 ? 'minus' : 'plus', balance: String(Math.abs(a.balance)) } : { sign: 'plus' });
+    return `<form class="panel" data-form="balance" novalidate>
+      ${ui.error(state.error)}
+      ${ui.choice({
+        legend: 'החשבון בפלוס או במינוס', name: 'sign', value: d.sign === 'minus' ? 'minus' : 'plus',
+        options: [{ value: 'plus', label: 'בפלוס' }, { value: 'minus', label: 'במינוס' }],
+      })}
+      ${ui.field({ bad: bad(), label: 'היתרה בחשבון עכשיו (₪)', name: 'balance', type: 'number', value: d.balance || '', hint: 'הסכום כפי שהוא מופיע בבנק, בלי סימן מינוס.', attrs: 'inputmode="decimal" min="0" step="any" placeholder="0" required' })}
+      <div class="panel__actions">
+        <button type="submit" class="btn">שמירת היתרה</button>
+        <button type="button" class="btn btn--quiet" data-action="balance-close">ביטול</button>
+      </div>
+    </form>`;
+  }
+
+  function expectedForm(e) {
+    const d = state.draft || (e
+      ? { flow: e.kind, expName: e.name, expAmount: String(e.amount), expDate: e.date, sure: e.maybe ? 'maybe' : 'sure' }
+      : { flow: 'in', sure: 'sure' });
+    const more = [];
+    if (e && finance.account().has) {
+      more.push(`<button type="button" class="link-btn" data-action="expected-settle" data-key="act-exp-settle">${e.kind === 'in' ? 'הכסף נכנס: לעדכן את היתרה' : 'הכסף ירד: לעדכן את היתרה'}</button>`);
+    }
+    if (e) more.push('<button type="button" class="link-btn" data-action="expected-remove" data-key="act-exp-remove">הסרה מהרשימה</button>');
+    return `<form class="panel" data-form="expected" novalidate>
+      ${ui.error(state.error)}
+      ${ui.choice({
+        legend: 'כסף שייכנס או כסף שיירד', name: 'flow', value: d.flow === 'out' ? 'out' : 'in',
+        options: [{ value: 'in', label: 'ייכנס' }, { value: 'out', label: 'יירד' }],
+      })}
+      <div class="panel__grid">
+        ${ui.field({ bad: bad(), label: 'מה זה?', name: 'expName', value: d.expName || '', full: true, attrs: 'maxlength="60" autocomplete="off" placeholder="משכורת" required' })}
+        ${ui.field({ bad: bad(), label: 'סכום (₪)', name: 'expAmount', type: 'number', value: d.expAmount || '', attrs: 'inputmode="decimal" min="0" step="any" placeholder="0" required' })}
+        ${ui.field({ bad: bad(), label: 'תאריך, אם ידוע', name: 'expDate', type: 'date', value: d.expDate || '' })}
+      </div>
+      ${ui.choice({
+        legend: 'בטוח או לא בטוח', name: 'sure', value: d.sure === 'maybe' ? 'maybe' : 'sure',
+        options: [{ value: 'sure', label: 'בטוח' }, { value: 'maybe', label: 'לא בטוח' }],
+      })}
+      <p class="panel__hint">מה שלא בטוח מופיע ברשימה, ולא נספר בחישוב.</p>
+      <div class="panel__actions">
+        <button type="submit" class="btn">שמירה</button>
+        <button type="button" class="btn btn--quiet" data-action="expected-close">ביטול</button>
+      </div>
+      ${more.length ? `<p class="panel__links">${more.join('')}</p>` : ''}
+    </form>`;
+  }
+
+  function expectedMeta(e) {
+    const parts = [e.kind === 'in' ? 'ייכנס' : 'יירד', e.date ? dates.short(dates.parse(e.date)) : 'בלי תאריך'];
+    if (e.late) parts.push('<strong>התאריך עבר</strong>');
+    if (e.maybe) parts.push('לא בטוח, לא נספר');
+    return parts.join(' · ');
+  }
+
+  function accountSection() {
+    const a = finance.account();
+    const adding = state.form === 'expected' && !state.expId;
+    const balanceOpen = state.form === 'balance';
+    if (!a.has && !a.expected.length && !adding && !balanceOpen) {
+      return ui.section({
+        title: 'מצב החשבון',
+        id: 'fin-account',
+        body: `<p class="empty">עוד לא הוזנה יתרה. עם היתרה, ועם מה שצפוי להיכנס ולרדת, רואים כאן אם החשבון בדרך לפלוס וכמה חסר.</p>
+          <div class="stack-top">${noticeFor('account')}</div>
+          <div class="btn-row stack-top">
+            <button type="button" class="btn btn--quiet" data-action="balance-open" data-key="act-balance">הזנת היתרה</button>
+            <button type="button" class="btn btn--quiet" data-action="expected-open" data-key="act-exp-add">${ui.icon('plus')}הוספת צפוי</button>
+          </div>`,
+      });
+    }
+
+    const counted = a.expected.some((e) => !e.maybe) || a.regular > 0;
+    const top = [];
+    if (balanceOpen) top.push(`<li class="row-form">${balanceForm(a)}</li>`);
+    else if (a.has) {
+      top.push(`<li class="row row--actions">
+        <div class="row__main">
+          <p class="row__title">היתרה בחשבון</p>
+          <p class="row__meta">הוזנה ${esc(dates.relative(dates.parse(a.at)))}</p>
+        </div>
+        <p class="row__value row__value--big">${money(a.balance)}</p>
+        <button type="button" class="icon-btn" data-action="balance-open" data-key="act-balance" aria-label="עדכון היתרה">${ui.icon('edit')}</button>
+      </li>`);
+    }
+    if (a.has && counted) {
+      let verdict = 'החשבון יהיה בפלוס.';
+      if (a.after < 0) verdict = `חסרים ${money(a.short)} כדי להיות בפלוס.`;
+      else if (a.after === 0) verdict = 'החשבון יהיה בדיוק על האפס.';
+      top.push(`<li class="row row--actions">
+        <div class="row__main">
+          <p class="row__title">אחרי כל הצפוי</p>
+          <p class="row__meta"><strong>${verdict}</strong></p>
+        </div>
+        <p class="row__value row__value--big">${money(a.after)}</p>
+        ${NO_BUTTON}
+      </li>`);
+    }
+
+    const items = a.expected.map((e) => {
+      if (state.form === 'expected' && state.expId === e.id) return `<li class="row-form">${expectedForm(e)}</li>`;
+      return `<li class="row row--actions">
+        <div class="row__main">
+          <p class="row__title">${esc(e.name)}</p>
+          <p class="row__meta">${expectedMeta(e)}</p>
+        </div>
+        <p class="row__value">${signedMoney(e)}</p>
+        <button type="button" class="icon-btn" data-action="expected-open" data-id="${e.id}" data-key="exp-edit-${e.id}" aria-label="עריכת ${esc(e.name)}">${ui.icon('edit')}</button>
+      </li>`;
+    });
+    if (a.regular > 0) {
+      items.push(`<li class="row row--actions">
+        <div class="row__main">
+          <p class="row__title">תשלומים קבועים מהחשבון</p>
+          <p class="row__meta">חודש אחד · ${DL.plural(a.regularCount, 'תשלום אחד', 'תשלומים')} מהרשימה שלמטה</p>
+        </div>
+        <p class="row__value">${money(-a.regular)}</p>
+        ${NO_BUTTON}
+      </li>`);
+    }
+
+    const maybeLine = a.has && a.maybeCount
+      ? `<p class="section__intro">אם גם מה שלא בטוח יקרה (${money(a.maybe, { plus: true })}), החשבון יעמוד על ${money(a.afterMaybe)}.</p>`
+      : '';
+    let aside = '';
+    /* Below zero now and above it once the expected money moves is not "in plus" yet. */
+    if (a.has) aside = a.after < 0 ? `חסרים ${money(a.short)} לפלוס` : (a.balance < 0 ? 'בדרך לפלוס' : 'בפלוס');
+    const buttons = adding ? `<div class="stack-top">${expectedForm(null)}</div>` : `<div class="btn-row stack-top">
+        ${a.has || balanceOpen ? '' : '<button type="button" class="btn btn--quiet" data-action="balance-open" data-key="act-balance">הזנת היתרה</button>'}
+        <button type="button" class="btn btn--quiet" data-action="expected-open" data-key="act-exp-add">${ui.icon('plus')}הוספת צפוי</button>
+      </div>`;
+    return ui.section({
+      title: 'מצב החשבון',
+      aside,
+      id: 'fin-account',
+      body: `${top.length ? `<ul>${top.join('')}</ul>` : ''}
+        ${items.length ? `<h3 class="group-label">מה צפוי</h3><ul>${items.join('')}</ul>` : ''}
+        ${maybeLine}
+        <div class="stack-top">${noticeFor('account')}</div>
+        ${buttons}
+        <p class="section__intro">החישוב הוא לפי מה שהוזן כאן, לא מהבנק.${a.has ? ' תשלום קבוע שיורד בכרטיס אשראי לא נספר כאן: הוא כבר בתוך חיוב הכרטיס.' : ''}</p>`,
+    });
   }
 
   /* ---------- Budget and categories ---------- */
@@ -373,27 +527,31 @@
         <button type="submit" class="btn">שמירת היעד</button>
         <button type="button" class="btn btn--quiet" data-action="goal-close">ביטול</button>
       </div>
-      ${g ? '<p><button type="button" class="link-btn" data-action="goal-remove" data-key="act-goal-remove">הסרת היעד</button></p>' : ''}
+      ${g ? '<p class="panel__links"><button type="button" class="link-btn" data-action="goal-remove" data-key="act-goal-remove">הסרת היעד</button></p>' : ''}
     </form>`;
   }
 
   /* ---------- Regular payments ("bills" in the code) ---------- */
 
   function billForm(b) {
-    const d = state.draft || (b ? { billName: b.name, billAmount: String(b.amount), billDay: String(b.day) } : {});
+    const d = state.draft || (b ? { billName: b.name, billAmount: String(b.amount), billDay: b.day ? String(b.day) : '', billFrom: b.card ? 'card' : 'account' } : {});
     return `<form class="panel" data-form="bill" novalidate>
       ${ui.error(state.error)}
       <div class="panel__grid">
         ${ui.field({ bad: bad(), label: 'שם התשלום', name: 'billName', value: d.billName || '', full: true, attrs: 'maxlength="40" autocomplete="off" placeholder="אינטרנט" required' })}
         ${ui.field({ bad: bad(), label: 'סכום (₪)', name: 'billAmount', type: 'number', value: d.billAmount || '', attrs: 'inputmode="decimal" min="0" step="any" placeholder="0" required' })}
-        ${ui.field({ bad: bad(), label: 'יום בחודש', name: 'billDay', type: 'number', value: d.billDay || '', attrs: 'inputmode="numeric" min="1" max="31" step="1" placeholder="1" required' })}
+        ${ui.field({ bad: bad(), label: 'יום בחודש, אם קבוע', name: 'billDay', type: 'number', value: d.billDay || '', attrs: 'inputmode="numeric" min="1" max="31" step="1" placeholder="1"' })}
       </div>
-      <p class="panel__hint">בחודש קצר יותר, תשלום של סוף החודש נופל על היום האחרון.</p>
+      ${ui.choice({
+        legend: 'מאיפה התשלום יורד', name: 'billFrom', value: d.billFrom === 'card' ? 'card' : 'account',
+        options: [{ value: 'account', label: 'יורד מהחשבון' }, { value: 'card', label: 'בכרטיס אשראי' }],
+      })}
+      <p class="panel__hint">תשלום בכרטיס אשראי כבר כלול בחיוב הכרטיס, ולכן לא נספר שוב במצב החשבון. בחודש קצר יותר, תשלום של סוף החודש נופל על היום האחרון.</p>
       <div class="panel__actions">
         <button type="submit" class="btn">שמירת התשלום</button>
         <button type="button" class="btn btn--quiet" data-action="bill-close">ביטול</button>
       </div>
-      ${b ? '<p><button type="button" class="link-btn" data-action="bill-remove" data-key="act-bill-remove">הסרת התשלום</button></p>' : ''}
+      ${b ? '<p class="panel__links"><button type="button" class="link-btn" data-action="bill-remove" data-key="act-bill-remove">הסרת התשלום</button></p>' : ''}
     </form>`;
   }
 
@@ -406,7 +564,7 @@
       return `<li class="row row--actions">
         <div class="row__main">
           <p class="row__title">${esc(b.name)}</p>
-          <p class="row__meta">${esc(dates.short(b.due))} · ${ui.inDays(b.inDays)}</p>
+          <p class="row__meta">${b.due ? `${esc(dates.short(b.due))} · ${ui.inDays(b.inDays)}` : 'כל חודש'}${b.card ? ' · בכרטיס אשראי' : ''}</p>
         </div>
         <p class="row__value">${money(b.amount)}</p>
         <button type="button" class="icon-btn" data-action="bill-open" data-id="${b.id}" data-key="bill-edit-${b.id}" aria-label="עריכת ${esc(b.name)}">${ui.icon('edit')}</button>
@@ -417,7 +575,7 @@
       ${adding
         ? `<div class="stack-top">${billForm(null)}</div>`
         : `<p class="stack-top"><button type="button" class="btn btn--quiet btn--wide" data-action="bill-open" data-key="act-bill-add">${ui.icon('plus')}הוספת תשלום קבוע</button></p>`}`;
-    return ui.section({ title: 'תשלומים קבועים', aside: list.length ? `${money(total)} בחודש` : '', body });
+    return ui.section({ title: 'תשלומים קבועים', aside: list.length ? `${money(total)} בחודש` : '', body, id: 'fin-bills' });
   }
 
   /* ---------- Page ---------- */
@@ -437,6 +595,7 @@
         ${state.form === 'add' ? addForm() : `<button type="button" class="btn btn--wide" data-action="add-open" data-key="act-add">${ui.icon('plus')}הוספת הוצאה או הכנסה</button>`}
       </div>
       <div class="page__lists">
+        ${accountSection()}
         ${inAndOut(m)}
         ${whereItWent(m)}
         ${goalSection()}
@@ -447,6 +606,11 @@
   }
 
   const billById = (idValue) => DL.store.get().finance.bills.find((b) => b.id === idValue) || null;
+  /* A copy of the account as it is, for taking a change back. */
+  const accountNow = () => {
+    const a = DL.store.get().finance.account;
+    return { balance: a.balance, at: a.at, expected: a.expected.map((e) => ({ ...e })) };
+  };
 
   const actions = {
     day({ data }) {
@@ -549,6 +713,61 @@
       else DL.app.render();
     },
 
+    'balance-open'() { open('balance', 'f-balance'); },
+    'balance-close'() {
+      close('act-balance');
+      DL.app.render();
+    },
+    'expected-open'({ data }) { open('expected', 'f-expName', null, data.id); },
+    'expected-close'() {
+      close(state.expId ? `exp-edit-${state.expId}` : 'act-exp-add');
+      DL.app.render();
+    },
+    'expected-remove'() {
+      const e = finance.expectedById(state.expId);
+      if (!e) return;
+      const before = accountNow();
+      close();
+      state.notice = { area: 'account', text: `"${e.name}" הוסר מהצפוי.`, undo: 'undo-account', undoLabel: 'שחזור', before, back: `exp-edit-${e.id}` };
+      DL.app.focus('act-undo');
+      finance.removeExpected(e.id);
+    },
+    /* It happened: the balance moves by the amount, and the line leaves the list. */
+    'expected-settle'() {
+      const e = finance.expectedById(state.expId);
+      if (!e) return;
+      const before = accountNow();
+      close();
+      if (before.balance === null) {
+        DL.app.render();
+        return;
+      }
+      state.notice = {
+        area: 'account', undo: 'undo-account', undoLabel: 'שחזור', before, back: `exp-edit-${e.id}`,
+        text: `${e.kind === 'in' ? 'נכנס' : 'ירד'}: ${e.name}. היתרה עכשיו ${money(before.balance + (e.kind === 'in' ? e.amount : -e.amount))}.`,
+      };
+      DL.app.focus('act-undo');
+      finance.settleExpected(e.id);
+    },
+    /* Takes back the last change to the account: a new balance, a removal, or a line that was marked as happened. */
+    'undo-account'() {
+      const n = state.notice;
+      state.notice = null;
+      if (!n || !n.before) {
+        DL.app.render();
+        return;
+      }
+      DL.app.focus(n.back || 'act-balance');
+      finance.restoreAccount(n.before);
+    },
+    'undo-expected-add'() {
+      const idValue = state.notice && state.notice.id;
+      state.notice = null;
+      DL.app.focus('act-exp-add');
+      if (idValue) finance.removeExpected(idValue);
+      else DL.app.render();
+    },
+
     'bill-open'({ data }) { open('bill', 'f-billName', data.id); },
     'bill-close'() {
       close(state.billId ? `bill-edit-${state.billId}` : 'act-bill-add');
@@ -647,16 +866,58 @@
         billName: String(fd.get('billName') || '').trim(),
         billAmount: String(fd.get('billAmount') || '').trim(),
         billDay: String(fd.get('billDay') || '').trim(),
+        billFrom: fd.get('billFrom') === 'card' ? 'card' : 'account',
       };
       const amount = num(draft.billAmount);
-      const day = Number(draft.billDay);
+      /* The day can be left empty: a payment with no fixed day. */
+      const day = draft.billDay === '' ? 0 : Number(draft.billDay);
       if (!draft.billName) return fail('יש לתת שם לתשלום.', 'f-billName', draft);
       if (!draft.billAmount || !Number.isFinite(amount) || amount <= 0) return fail('יש להזין סכום גדול מ-0.', 'f-billAmount', draft);
-      if (!Number.isInteger(day) || day < 1 || day > 31) return fail('יש לבחור יום בין 1 ל-31.', 'f-billDay', draft);
+      if (draft.billDay !== '' && (!Number.isInteger(day) || day < 1 || day > 31)) return fail('יש לבחור יום בין 1 ל-31, או להשאיר ריק.', 'f-billDay', draft);
       const existing = state.billId;
       const idValue = existing || DL.store.id('bill');
       close(`bill-edit-${idValue}`);
-      finance.saveBill({ id: idValue, name: draft.billName, amount, day });
+      finance.saveBill({ id: idValue, name: draft.billName, amount, day, card: draft.billFrom === 'card' });
+      return undefined;
+    },
+
+    balance(fd) {
+      const draft = { sign: fd.get('sign') === 'minus' ? 'minus' : 'plus', balance: String(fd.get('balance') || '').trim() };
+      const amount = num(draft.balance);
+      if (!draft.balance || !Number.isFinite(amount) || amount < 0) return fail('יש להזין את היתרה כמספר, בלי סימן מינוס.', 'f-balance', draft);
+      const before = accountNow();
+      const next = draft.sign === 'minus' && amount > 0 ? -amount : amount;
+      close('act-balance');
+      state.notice = {
+        area: 'account', text: `היתרה עודכנה: ${money(next)}.`,
+        ...(before.balance === null ? {} : { undo: 'undo-account', undoLabel: 'שחזור', before, back: 'act-balance' }),
+      };
+      finance.setBalance(next);
+      return undefined;
+    },
+
+    expected(fd) {
+      const draft = {
+        flow: fd.get('flow') === 'out' ? 'out' : 'in',
+        expName: String(fd.get('expName') || '').trim(),
+        expAmount: String(fd.get('expAmount') || '').trim(),
+        expDate: String(fd.get('expDate') || ''),
+        sure: fd.get('sure') === 'maybe' ? 'maybe' : 'sure',
+      };
+      const amount = num(draft.expAmount);
+      if (!draft.expName) return fail('יש לכתוב מה זה.', 'f-expName', draft);
+      if (!draft.expAmount || !Number.isFinite(amount) || amount <= 0) return fail('יש להזין סכום גדול מ-0.', 'f-expAmount', draft);
+      if (draft.expDate && !/^\d{4}-\d{2}-\d{2}$/.test(draft.expDate)) return fail('התאריך לא נקרא. אפשר לבחור אותו שוב, או להשאיר ריק.', 'f-expDate', draft);
+      const existing = state.expId;
+      const idValue = existing || DL.store.id('exp');
+      close(`exp-edit-${idValue}`);
+      if (!existing) {
+        state.notice = {
+          area: 'account', undo: 'undo-expected-add', id: idValue,
+          text: `נוסף לצפוי: ${draft.expName}, ${draft.flow === 'in' ? money(amount, { plus: true }) : money(-amount)}.`,
+        };
+      }
+      finance.saveExpected({ id: idValue, name: draft.expName, amount, kind: draft.flow, date: draft.expDate, maybe: draft.sure === 'maybe' });
       return undefined;
     },
   };
@@ -670,6 +931,7 @@
     enter() {
       state.form = null;
       state.billId = null;
+      state.expId = null;
       state.error = '';
       state.draft = null;
       state.notice = null;

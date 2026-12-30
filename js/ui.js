@@ -95,7 +95,7 @@
   /* The line under the lists: whose data this is, where it is kept, and what is connected from outside. */
   function dataNote() {
     const outside = [];
-    if (DL.calendar && DL.calendar.info().connected) outside.push('יומן Google מחובר, לקריאה בלבד.');
+    if (DL.calendar && DL.calendar.info().connected) outside.push('יומן Google מחובר: האפליקציה קוראת אותו, ומוסיפה אליו רק אירוע שנבחר.');
     if (DL.claude && DL.claude.hasKey()) outside.push('Claude מחובר: מה שנכתב בצ׳אט ותמונות של ארוחות נשלחים ל-Anthropic.');
     return `<p class="note">הנתונים שלך, שמורים רק בדפדפן הזה. ${outside.length ? outside.join(' ') : 'שום שירות חיצוני לא מחובר.'}</p>`;
   }

@@ -186,17 +186,19 @@
     if (DL.calendar) {
       DL.calendar.on(iso).forEach((e) => {
         if (e.allDay) {
-          out.push({ source: 'calendar', title: e.title, allDay: true, from: -1, to: -1 });
+          out.push({ source: 'calendar', id: e.id, title: e.title, allDay: true, from: -1, to: -1 });
           return;
         }
         const from = toMin(e.time);
-        out.push({ source: 'calendar', title: e.title, from, to: e.until ? toMin(e.until) : Math.min(1440, from + EVENT_MIN), ends: Boolean(e.until) });
+        out.push({ source: 'calendar', id: e.id, title: e.title, from, to: e.until ? toMin(e.until) : Math.min(1440, from + EVENT_MIN), ends: Boolean(e.until) });
       });
     }
     DL.missions.on(iso).filter((m) => m.time).forEach((m) => {
       const from = toMin(m.time);
       out.push({
         source: 'mission', id: m.id, title: m.title, done: Boolean(m.done),
+        /* The app added it to Google Calendar, and it still stands there at this hour. */
+        inCalendar: Boolean(DL.calendar && DL.calendar.holds(m)),
         from, to: m.until ? toMin(m.until) : Math.min(1440, from + MISSION_MIN), ends: Boolean(m.until),
       });
     });

@@ -34,9 +34,15 @@
       finance: {
         budget: 0,
         categories: CATEGORIES.map((c) => ({ ...c })),
+        /* A regular payment: { id, name, amount, day, card }. `day` is the day of the month, or 0 when it has
+           no fixed day; `card` marks one that is charged to a credit card and not straight to the account. */
         bills: [],
         goal: null,
         transactions: [],
+        /* The bank account as the owner typed it; nothing here comes from a bank. `balance` is null until it
+           is entered (below zero is an overdraft) and `at` is the day it was typed. `expected` is money that
+           should still come in or go out: { id, name, amount, kind: 'in' | 'out', date: '' | 'YYYY-MM-DD', maybe }. */
+        account: { balance: null, at: '', expected: [] },
       },
       /* quitAt is '' until the owner sets it; the page asks for it. The three numbers are placeholders to start the form from. */
       smoke: { quitAt: '', perDay: 20, packPrice: 40, packSize: 20, assumed: true },
@@ -71,6 +77,7 @@
 
   const kinds = ['strength', 'run'];
   const HOUR = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
   /* A file can come from anywhere, so every part the pages read is checked before it is let in. */
   function usable(s) {
@@ -107,12 +114,29 @@
     if (!(isObj(at) && str(at.name) && at.name && num(at.lat) && num(at.lon) && Math.abs(at.lat) <= 90 && Math.abs(at.lon) <= 180)) p.place = null;
     else p.place = { name: at.name.slice(0, 60), region: str(at.region) ? at.region.slice(0, 80) : '', lat: at.lat, lon: at.lon };
     if (!isObj(s.menu.shift)) s.menu.shift = {};
-    /* A mission can carry the hours it runs between: both are '' or HH:MM, and an end needs a start. */
+    /* A mission can carry the hours it runs between: both are '' or HH:MM, and an end needs a start.
+       `eventId` is the Google Calendar event the app added for it, or ''. */
     s.missions.forEach((m) => {
       m.time = hour(m.time) ? m.time : '';
       m.until = m.time && hour(m.until) && m.until > m.time ? m.until : '';
+      m.eventId = str(m.eventId) ? m.eventId.slice(0, 200) : '';
     });
     if (s.finance.goal === undefined) s.finance.goal = null;
+    s.finance.bills.forEach((b) => {
+      b.day = Number.isInteger(b.day) && b.day >= 1 && b.day <= 31 ? b.day : 0;
+      b.card = b.card === true;
+    });
+    const account = isObj(s.finance.account) ? s.finance.account : {};
+    s.finance.account = {
+      balance: num(account.balance) ? account.balance : null,
+      at: str(account.at) && DAY.test(account.at) ? account.at : '',
+      expected: (Array.isArray(account.expected) ? account.expected : [])
+        .filter((e) => isObj(e) && str(e.id) && str(e.name) && e.name && num(e.amount) && e.amount > 0 && ['in', 'out'].includes(e.kind))
+        .map((e) => ({
+          id: e.id, name: e.name.slice(0, 60), amount: e.amount, kind: e.kind,
+          date: str(e.date) && DAY.test(e.date) ? e.date : '', maybe: e.maybe === true,
+        })),
+    };
     if (!num(s.body.heightCm)) s.body.heightCm = null;
     if (!num(s.body.targetKg)) s.body.targetKg = null;
     if (!Array.isArray(s.body.weights)) s.body.weights = [];

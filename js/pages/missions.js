@@ -1,6 +1,7 @@
 /* Missions: dated things to do, on a month you can punch, and the standing goals of the
    week and the day beside them. Once Google Calendar is connected its events are listed
-   too, to read only: an event is never punched. */
+   too: an event is never punched, changed or removed from here. A new mission can be added
+   to the calendar as well, when its form says so. */
 (function (DL) {
   'use strict';
 
@@ -11,7 +12,8 @@
   const todayIso = () => dates.iso(dates.today());
   /* form: 'goals' while the goals are being edited. A notice with an area belongs to that section. */
   /* adding: what was typed into the new-mission form, kept while an error is shown. */
-  const state = { day: todayIso(), view: null, error: '', errorField: '', errorForm: '', notice: null, form: null, draft: null, adding: null };
+  /* toCal: how adding a mission to Google Calendar went: { id, status: 'working' | 'done' | 'failed', title, problem }. */
+  const state = { day: todayIso(), view: null, error: '', errorField: '', errorForm: '', notice: null, form: null, draft: null, adding: null, toCal: null };
   const bad = (form) => (state.error && state.errorForm === (form || 'add') ? state.errorField : '');
   const num = (text) => Number(String(text == null ? '' : text).trim().replace(',', '.'));
 
@@ -105,6 +107,7 @@
     const meta = [];
     if (m.time) meta.push(missions.hours(m));
     if (o.showDate) meta.push(`מ${dates.relative(dates.parse(m.date))}`);
+    if (cal().holds(m)) meta.push('ביומן Google');
     const move = o.move
       ? `<button type="button" class="btn btn--quiet btn--small" data-action="move" data-id="${m.id}" data-key="move-${m.id}">העברה להיום</button>`
       : '';
@@ -139,9 +142,39 @@
       ${ui.field({ bad: bad(), label: `משימה חדשה ל${name}`, name: 'title', value: typed.title || '', full: true, attrs: 'maxlength="80" autocomplete="off" placeholder="לשלם חשבון חשמל" required' })}
       ${ui.field({ bad: bad(), label: 'משעה, אם יש', name: 'time', type: 'time', value: typed.time || '' })}
       ${ui.field({ bad: bad(), label: 'עד שעה', name: 'until', type: 'time', value: typed.until || '' })}
+      ${cal().info().canAdd ? `<label class="check field--full">
+        <span class="check__box"><input type="checkbox" name="google" data-key="f-google"${typed.google ? ' checked' : ''}><span class="punch" aria-hidden="true"></span></span>
+        <span>להוסיף גם ליומן Google</span>
+      </label>` : ''}
       ${state.error && state.errorForm === 'add' ? `<div class="field--full">${ui.error(state.error)}</div>` : ''}
       <button type="submit" class="btn">${ui.icon('plus')}הוספת משימה</button>
     </form>`;
+  }
+
+  /* How adding the new mission to Google Calendar went. The mission itself is saved either way. */
+  function toCalNote() {
+    const t = state.toCal;
+    if (!t) return '';
+    if (t.status === 'working') return '<p class="notice" role="status" tabindex="-1" data-key="note-cal"><span>מוסיף ליומן Google. ייתכן ש-Google יפתח חלון משלו לאישור.</span></p>';
+    if (t.status === 'done') return `<p class="notice" role="status" tabindex="-1" data-key="note-cal"><span>המשימה "${esc(t.title)}" נוספה גם ליומן Google.</span></p>`;
+    return `<p class="error" role="alert">${ui.icon('alert')}<span>המשימה "${esc(t.title)}" נשמרה כאן. ${esc(cal().explainAdd(t.problem))}</span></p>
+      <button type="button" class="btn btn--quiet" data-action="cal-add" data-id="${esc(t.id)}" data-key="act-cal-add">ניסיון נוסף להוסיף ליומן</button>`;
+  }
+
+  /* Add a mission to Google Calendar. Google's window opens from the press that led here. */
+  function toCalendar(m) {
+    state.toCal = { id: m.id, title: m.title, status: 'working' };
+    DL.app.focus('note-cal');
+    DL.app.render();
+    cal().add({ title: m.title, date: m.date, from: m.time, to: m.until }).then((event) => {
+      state.toCal = { id: m.id, title: m.title, status: 'done' };
+      DL.app.focus('note-cal');
+      missions.linkEvent(m.id, event.id);
+    }, (err) => {
+      state.toCal = { id: m.id, title: m.title, status: 'failed', problem: err && err.message };
+      DL.app.focus('act-cal-add');
+      DL.app.render();
+    });
   }
 
   function daySection() {
@@ -284,7 +317,7 @@
     let aside = 'לא מחובר';
     let body;
     if (!c.configured) {
-      body = '<p class="section__intro">החיבור עוד לא הופעל: חסרה ההקמה בחשבון Google שלך. אחריה אירועי היומן יוצגו כאן לצד המשימות, לקריאה בלבד.</p>';
+      body = '<p class="section__intro">החיבור עוד לא הופעל: חסרה ההקמה בחשבון Google שלך. אחריה אירועי היומן יוצגו כאן לצד המשימות.</p>';
     } else if (!c.onWeb) {
       body = '<p class="section__intro">Google מאפשר חיבור רק מכתובת אינטרנט. כשהאפליקציה נפתחת כקובץ מהמחשב, היומן לא זמין.</p>';
     } else if (c.status === 'working') {
@@ -294,14 +327,14 @@
       aside = 'מחובר';
       const months = `בין ${dates.month(c.span.from)} ל${dates.month(c.span.last)}`;
       const found = c.total ? `יש ביומן ${events(c.total)}` : 'אין ביומן אירועים';
-      body = `<p class="section__intro">אירועי היומן הראשי מוצגים לצד המשימות, לקריאה בלבד. ${esc(months)} ${esc(found)}. עודכן ${esc(dates.relative(c.at))}, ${esc(ltr(dates.time(c.at)))}.</p>
+      body = `<p class="section__intro">אירועי היומן הראשי מוצגים לצד המשימות. האפליקציה לא משנה ולא מוחקת אירועים, ומוסיפה אירוע רק כשבוחרים בכך. ${esc(months)} ${esc(found)}. עודכן ${esc(dates.relative(c.at))}, ${esc(ltr(dates.time(c.at)))}.</p>
         ${failed}
         <div class="btn-row">
           <button type="button" class="btn btn--quiet" data-action="cal-refresh" data-key="act-cal">רענון היומן</button>
           <button type="button" class="btn btn--quiet" data-action="cal-disconnect" data-key="act-cal-off">ניתוק</button>
         </div>`;
     } else {
-      body = `<p class="section__intro">אירועי יומן Google יוצגו כאן לצד המשימות, לקריאה בלבד. האפליקציה לא משנה דבר ביומן.</p>
+      body = `<p class="section__intro">אירועי יומן Google יוצגו כאן לצד המשימות. האפליקציה לא משנה ולא מוחקת אירועים, ומוסיפה אירוע רק כשבוחרים בכך.</p>
         ${failed}
         <div class="btn-row">
           <button type="button" class="btn btn--quiet" data-action="cal-connect" data-key="act-cal">חיבור יומן Google</button>
@@ -321,6 +354,7 @@
             .concat(cal().info().connected ? [{ state: 'event', text: 'ביומן' }] : []))}
         </section>
         ${addForm()}
+        ${toCalNote()}
         ${state.notice && !state.notice.area ? ui.notice(state.notice) : ''}
       </div>
       <div class="page__lists">
@@ -386,6 +420,16 @@
       DL.app.focus('act-cal');
       cal().connect();
     },
+    /* Another try at adding a mission to Google Calendar, after the first one did not work. */
+    'cal-add'({ data }) {
+      const m = missions.get(data.id);
+      if (!m) {
+        state.toCal = null;
+        DL.app.render();
+        return;
+      }
+      toCalendar(m);
+    },
     'cal-refresh'() {
       DL.app.focus('act-cal');
       cal().refresh();
@@ -442,11 +486,12 @@
       const title = String(formData.get('title') || '').trim();
       const time = String(formData.get('time') || '');
       const until = String(formData.get('until') || '');
+      const google = formData.get('google') === 'on' && cal().info().canAdd;
       const problem = (text, field) => {
         state.error = text;
         state.errorForm = 'add';
         state.errorField = field;
-        state.adding = { title, time, until };
+        state.adding = { title, time, until, google };
         DL.app.focus(field);
         DL.app.render();
       };
@@ -456,8 +501,10 @@
       state.error = '';
       state.notice = null;
       state.adding = null;
+      state.toCal = null;
       DL.app.focus('f-title');
-      missions.add({ date: state.day, title, time, until });
+      const idValue = missions.add({ date: state.day, title, time, until });
+      if (google) toCalendar(missions.get(idValue));
       return undefined;
     },
 
@@ -505,6 +552,7 @@
       state.form = null;
       state.draft = null;
       state.adding = null;
+      state.toCal = null;
       cal().prepare();
     },
   };

@@ -113,7 +113,7 @@
           rain_expected: d.rain ? d.rain.map((r) => `${String(r.from).padStart(2, '0')}:00-${String(r.to).padStart(2, '0')}:00`) : null,
           items: d.items.map((item) => ({
             kind: item.source === 'plan' ? 'proposed_by_the_app' : item.source === 'calendar' ? 'google_calendar_event' : 'mission',
-            ...(item.id ? { id: item.id } : {}),
+            ...(item.source === 'mission' ? { id: item.id, ...(item.inCalendar ? { in_google_calendar: true } : {}) } : {}),
             title: item.title,
             ...(item.allDay ? { all_day: true } : { from: clock(item.from), to: clock(item.to) }),
             ...(item.wet ? { in_rain: true } : {}),
@@ -127,7 +127,7 @@
     menu() {
       const d = DL.menu.day(todayIso());
       if (d.missing.length) {
-        return { available: false, missing: d.missing, note: 'The menu is built from weight and height. Weight can be recorded with log_weight; height is entered on the Workouts page.' };
+        return { available: false, missing: d.missing, note: 'The menu is built from weight and height. Weight can be recorded with log_weight, and height with set_body_details.' };
       }
       const t = d.target;
       return {
@@ -170,8 +170,9 @@
       const b = DL.body.summary();
       return {
         height_cm: b.heightCm, weight_kg: b.kg, target_kg: b.targetKg, kg_to_target: b.toGo,
+        age: b.age, rest_calories_formula: b.basis === 'm' ? 'man' : b.basis === 'f' ? 'woman' : null,
         weighings: b.list.slice(-10),
-        note: 'A null value has not been entered yet. Height is entered on the Workouts page; there is no tool for it.',
+        note: 'A null value has not been entered yet. Weight is recorded with log_weight; height, target weight, age and the formula with set_body_details.',
       };
     },
     time() {
@@ -194,8 +195,27 @@
         monthly_budget: m.budget, spent: m.spent, income: m.income, left: m.hasBudget ? m.left : null,
         categories: m.categories.map((c) => ({ id: c.id, name: c.name, set_aside: c.cap, spent: c.used })),
         last_entries: m.recent.slice(0, 12).map((t) => ({ id: t.id, date: t.date, label: t.label, category: t.category, amount: Math.abs(t.amount), kind: t.amount < 0 ? 'income' : 'spending' })),
-        regular_bills: DL.finance.upcomingBills(31).map((b) => ({ name: b.name, amount: b.amount, due: dates.iso(b.due) })),
+        regular_payments: DL.finance.upcomingBills(31).map((b) => ({
+          id: b.id, name: b.name, amount: b.amount, next_due: b.due ? dates.iso(b.due) : null,
+          paid_from: b.card ? 'credit_card' : 'account',
+        })),
         savings_goal: store.get().finance.goal,
+        account: read.account(),
+      };
+    },
+    /* The bank account as the Finance page shows it: all of it typed by the owner. */
+    account() {
+      const a = DL.finance.account();
+      return {
+        balance: a.balance, balance_entered_on: a.at || null,
+        expected: a.expected.map((e) => ({
+          id: e.id, name: e.name, amount: e.amount, direction: e.kind === 'in' ? 'coming_in' : 'going_out',
+          date: e.date || null, certain: !e.maybe,
+        })),
+        regular_payments_from_the_account_per_month: a.regular,
+        after_everything_certain: a.after, missing_to_be_above_zero: a.has ? a.short : null,
+        after_if_the_uncertain_also_happen: a.afterMaybe,
+        note: 'These are sums of what the owner typed into the app, not figures from a bank. "after_everything_certain" is the balance, plus what is sure to come in, minus what is sure to go out, minus one month of the regular payments that leave the account itself. Regular payments charged to a credit card are left out, because they are already inside the card\'s own charge. Report the numbers as they are; do not give financial advice.',
       };
     },
     smoke() {
@@ -237,6 +257,16 @@
       name: (t) => `התנועה "${t.label}"`,
       remove: (id) => DL.finance.remove(id),
     },
+    expected_money: {
+      find: (id) => DL.finance.expectedById(id),
+      name: (e) => `"${e.name}" מהצפוי בחשבון`,
+      remove: (id) => DL.finance.removeExpected(id),
+    },
+    regular_payment: {
+      find: (id) => store.get().finance.bills.find((b) => b.id === id) || null,
+      name: (b) => `התשלום הקבוע "${b.name}"`,
+      remove: (id) => DL.finance.removeBill(id),
+    },
   };
 
   function findRemovable(input) {
@@ -260,7 +290,7 @@
           section: {
             type: 'string',
             enum: ['today', 'week', 'missions', 'workouts', 'menu', 'food', 'body', 'time', 'finance', 'smoke'],
-            description: 'today: a short overview of the day and the standing goals. week: the next seven days hour by hour, with meetings, missions that have an hour, and the workouts and work the app proposes around them and around the rain. missions: open missions and calendar events for the next 30 days. menu: today\'s suggested meals and the daily calorie target behind them. workouts: the week, the next workout and the last ones. food: what was eaten today, steps and calorie estimates. body: weight, target and weighings. time: hours of work and time for oneself. finance: this month\'s budget, spending and entries. smoke: the smoke-free count.',
+            description: 'today: a short overview of the day and the standing goals. week: the next seven days hour by hour, with meetings, missions that have an hour, and the workouts and work the app proposes around them and around the rain. missions: open missions and calendar events for the next 30 days. menu: today\'s suggested meals and the daily calorie target behind them. workouts: the week, the next workout and the last ones. food: what was eaten today, steps and calorie estimates. body: weight, target and weighings. time: hours of work and time for oneself. finance: this month\'s budget, spending and entries, the regular payments, and the bank account as the owner typed it (balance, what is expected to come in and go out, and where that leaves the account). smoke: the smoke-free count.',
           },
         },
         required: ['section'],
@@ -391,6 +421,33 @@
       },
     },
     {
+      name: 'set_body_details',
+      description: 'Save the owner\'s height, target weight, age, or which formula the calories burned at rest are worked out by (man or woman), as the Workouts page keeps them. Call this when the owner tells you one of these about themself. Send only what they gave; the rest stays as it is. Their weight is not set here: use log_weight.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          height_cm: { type: 'number', description: 'Height in centimetres, 100 to 250.' },
+          target_kg: { type: 'number', description: 'The weight they want to reach, in kilograms.' },
+          age: { type: 'integer', description: 'Age in whole years, 10 to 110.' },
+          rest_calories_formula: { type: 'string', enum: ['man', 'woman'], description: 'Which of the two standard formulas to use for calories burned at rest.' },
+        },
+      },
+      run(input) {
+        const next = {};
+        const said = [];
+        if (given(input.height_cm)) { next.heightCm = Math.round(number(input.height_cm, 'height_cm', 100, 250)); said.push(`גובה ${next.heightCm} ס״מ`); }
+        if (given(input.target_kg)) { next.targetKg = Math.round(number(input.target_kg, 'target_kg', 30, 300) * 10) / 10; said.push(`משקל יעד ${next.targetKg} ק״ג`); }
+        if (given(input.age)) { next.age = whole(input.age, 'age', 10, 110); said.push(`גיל ${next.age}`); }
+        if (given(input.rest_calories_formula)) {
+          next.basis = oneOf(input.rest_calories_formula, 'rest_calories_formula', ['man', 'woman']) === 'man' ? 'm' : 'f';
+          said.push(`חישוב לפי ${next.basis === 'm' ? 'גבר' : 'אישה'}`);
+        }
+        if (!said.length) throw new Bad('Give at least one of: height_cm, target_kg, age, rest_calories_formula.');
+        DL.body.update(next);
+        return { result: { saved: true, body: read.body() }, did: `נשמרו פרטי הגוף: ${said.join(', ')}` };
+      },
+    },
+    {
       name: 'add_food',
       description: 'Add something the owner ate or drank to the food list, with its calories. Call this when the owner tells you what they ate. If they gave no calorie number, estimate it yourself from what they described and say in your reply that it is an estimate.',
       input_schema: {
@@ -475,6 +532,75 @@
         }
         const id = DL.finance.add({ date: day, label, category, amount: kind === 'income' ? -amount : amount });
         return { result: { added: true, id }, did: `${kind === 'income' ? 'נוספה הכנסה' : 'נוספה הוצאה'}: ${label}, ${DL.money(amount)}` };
+      },
+    },
+    {
+      name: 'set_account_balance',
+      description: 'Record what the owner\'s bank account stands at right now, on the Finance page. Call this when the owner tells you their balance. An overdraft is a number below zero: "minus 3,000" is -3000. This replaces the balance that was recorded before; it does not add to it.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          balance: { type: 'number', description: 'The balance in shekels. Below zero when the account is overdrawn.' },
+        },
+        required: ['balance'],
+      },
+      run(input) {
+        const balance = Math.round(number(input.balance, 'balance', -100000000, 100000000) * 100) / 100;
+        DL.finance.setBalance(balance);
+        return { result: { saved: true, account: read.account() }, did: `היתרה בחשבון עודכנה: ${DL.money(balance)}` };
+      },
+    },
+    {
+      name: 'add_expected_money',
+      description: 'Add money the owner expects to come into the account or to leave it, to the "what is expected" list on the Finance page: a salary that is on its way, a debt someone owes them, a card charge on a known day, a payment they still have to make. Call this for money that has not moved yet; for money that already moved, use add_money_entry. For a payment that repeats every month, use add_regular_payment. Mark it as not certain when the owner says it may or may not happen: it is then listed but left out of the sums.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          direction: { type: 'string', enum: ['coming_in', 'going_out'] },
+          name: { type: 'string', description: 'What it is, in the owner\'s language.' },
+          amount: { type: 'number', description: 'The amount in shekels, above zero.' },
+          date: { type: 'string', description: `The day it is expected, if the owner gave one. Leave out when there is no date. ${DATE}` },
+          certain: { type: 'boolean', description: 'False when it may or may not happen. Defaults to true.' },
+        },
+        required: ['direction', 'name', 'amount'],
+      },
+      run(input) {
+        const direction = oneOf(input.direction, 'direction', ['coming_in', 'going_out']);
+        const name = text(input.name, 'name', 60);
+        const amount = Math.round(number(input.amount, 'amount', 0.01, 100000000) * 100) / 100;
+        const day = given(input.date) ? date(input.date, 'date') : '';
+        const maybe = input.certain === false;
+        const kind = direction === 'coming_in' ? 'in' : 'out';
+        const id = DL.finance.saveExpected({ name, amount, kind, date: day, maybe });
+        return {
+          result: { added: true, id, account: read.account() },
+          did: `נוסף לצפוי בחשבון: ${name}, ${kind === 'in' ? DL.money(amount, { plus: true }) : DL.money(-amount)}${maybe ? ' (לא בטוח)' : ''}`,
+        };
+      },
+    },
+    {
+      name: 'add_regular_payment',
+      description: 'Add a payment the owner makes every month to the "regular payments" list on the Finance page: a subscription, a loan repayment, rent. Say where it is paid from: "account" when it leaves the bank account itself, "credit_card" when it is charged to a credit card. If the owner did not say, ask them, because card payments are left out of the account sums (they are already inside the card\'s own charge).',
+      input_schema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'What the payment is, in the owner\'s language.' },
+          amount: { type: 'number', description: 'The amount each month in shekels, above zero.' },
+          paid_from: { type: 'string', enum: ['account', 'credit_card'] },
+          day_of_month: { type: 'integer', description: 'The day of the month it is paid, 1 to 31. Leave out when it has no fixed day.' },
+        },
+        required: ['name', 'amount', 'paid_from'],
+      },
+      run(input) {
+        const name = text(input.name, 'name', 40);
+        const amount = Math.round(number(input.amount, 'amount', 0.01, 100000000) * 100) / 100;
+        const from = oneOf(input.paid_from, 'paid_from', ['account', 'credit_card']);
+        const day = given(input.day_of_month) ? whole(input.day_of_month, 'day_of_month', 1, 31) : 0;
+        const id = DL.finance.saveBill({ name, amount, day, card: from === 'credit_card' });
+        return {
+          result: { added: true, id },
+          did: `נוסף תשלום קבוע: ${name}, ${DL.money(amount)} בחודש${from === 'credit_card' ? ', בכרטיס אשראי' : ', מהחשבון'}`,
+        };
       },
     },
     {
@@ -596,12 +722,71 @@
       },
     },
     {
-      name: 'remove_item',
-      description: 'Remove one item from the app: a mission, a food entry, a recorded workout, a time entry or a money entry. Call this only when the owner asks to remove or delete something, and get the id from read_data first. The app shows the owner a question before anything is removed; if they say no, nothing changes.',
+      name: 'add_to_google_calendar',
+      description: 'Add one event to the owner\'s Google Calendar. Call this only when the owner asks for something to be put in their Google Calendar. Give mission_id to add a mission that is already in the app (its title, day and hours are used), or give title and date, with from and to for an event with hours; without hours it is an event for the whole day. The app shows the owner a question before anything is added, and Google may open its own approval window. The app cannot change or delete calendar events, so check the details before calling.',
       input_schema: {
         type: 'object',
         properties: {
-          type: { type: 'string', enum: ['mission', 'food', 'workout', 'time', 'money'] },
+          mission_id: { type: 'string', description: 'The id of a mission in the app, as read_data gave it. Leave out for an event that is not a mission.' },
+          title: { type: 'string', description: 'The event\'s title, in the owner\'s language. Not needed with mission_id.' },
+          date: { type: 'string', description: `The day of the event, today or later. Not needed with mission_id. ${DATE}` },
+          from: { type: 'string', description: 'The hour it starts, as HH:MM in 24-hour form. Leave out for a whole-day event.' },
+          to: { type: 'string', description: 'The hour it ends, as HH:MM, after `from`. Without it the event runs for half an hour.' },
+        },
+      },
+      /* What goes into the calendar, checked the same way for the question and for the adding. */
+      what(input) {
+        if (!DL.calendar.info().canAdd) throw new Bad('Google Calendar is not connected in the app, so nothing can be added to it. The owner connects it on the Missions page, under "יומן Google".');
+        if (given(input.mission_id)) {
+          const m = DL.missions.get(text(input.mission_id, 'mission_id', 80));
+          if (!m) throw new Bad(`No mission with id "${input.mission_id}". Read the data again to get current ids.`);
+          if (DL.calendar.holds(m)) throw new Bad('This mission is already in Google Calendar.');
+          return { mission: m, title: m.title, date: m.date, from: m.time, to: m.until };
+        }
+        if (!given(input.title)) throw new Bad('Give mission_id, or title and date.');
+        const title = text(input.title, 'title', 80);
+        const day = date(input.date, 'date', { required: true });
+        if (day < todayIso()) throw new Bad(`date cannot be before today (${todayIso()}).`);
+        const from = given(input.from) ? hour(input.from, 'from') : '';
+        const to = given(input.to) ? hour(input.to, 'to') : '';
+        if (to && !from) throw new Bad('to needs from as well.');
+        if (to && to <= from) throw new Bad('to must be after from.');
+        return { mission: null, title, date: day, from, to };
+      },
+      words(w) {
+        const hours = w.from ? `, ${DL.ltr(w.to ? `${w.from}–${w.to}` : w.from)}` : '';
+        return `"${w.title}", ${rel(w.date)}${hours}`;
+      },
+      confirm(input) {
+        const words = this.words(this.what(input));
+        return { question: `להוסיף ליומן Google את ${words}?`, yes: 'להוסיף', no: 'לא עכשיו', declined: `לא נוסף ליומן Google: ${words}` };
+      },
+      async run(input) {
+        const w = this.what(input);
+        let event;
+        try {
+          event = await DL.calendar.add({ title: w.title, date: w.date, from: w.from, to: w.to });
+        } catch (err) {
+          const why = {
+            denied: 'Google\'s approval window was closed, or the owner did not approve adding events.',
+            scope: 'In Google\'s window the owner did not tick the permission to add events.',
+            blocked: 'The browser blocked Google\'s window. The owner can allow pop-ups for this address, or add it with the "הוספה ליומן Google" button in the Profile page\'s calendar.',
+            load: 'Google could not be reached. The owner can check the connection and try again.',
+            refused: 'Google refused it. If it keeps happening, the owner can disconnect the calendar on the Missions page and connect it again.',
+          }[err && err.message] || 'Google did not accept the event.';
+          throw new Bad(`Nothing was added to Google Calendar. ${why}`);
+        }
+        if (w.mission) DL.missions.linkEvent(w.mission.id, event.id);
+        return { result: { added_to_google_calendar: true }, did: `נוסף ליומן Google: ${this.words(w)}` };
+      },
+    },
+    {
+      name: 'remove_item',
+      description: 'Remove one item from the app: a mission, a food entry, a recorded workout, a time entry, a money entry, a line from the account\'s "what is expected" list, or a regular payment. Call this only when the owner asks to remove or delete something, and get the id from read_data first. The app shows the owner a question before anything is removed; if they say no, nothing changes.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['mission', 'food', 'workout', 'time', 'money', 'expected_money', 'regular_payment'] },
           id: { type: 'string', description: 'The item\'s id, as read_data gave it.' },
         },
         required: ['type', 'id'],
@@ -637,7 +822,7 @@ The Profile page shows the week's calendar: meetings from Google Calendar, missi
 
 The Workouts page shows a menu for the day, sized from the owner's weight, height and target weight. It is a general suggestion and not personal nutrition advice: say so when the owner asks what or how much to eat, and call its numbers "about".
 
-You can do only what the tools offer. Changing how the app looks or works is not possible from this chat: say so plainly if asked. Calendar events come from the owner's Google Calendar and can only be read. Calorie numbers the app works out are estimates, so call them "about".
+You can do only what the tools offer. Changing how the app looks or works is not possible from this chat: say so plainly if asked. Calendar events come from the owner's Google Calendar: you cannot change or delete them. You can add a new event with add_to_google_calendar, only when the owner asks for something to be in their Google Calendar; the app asks them to approve each one. The Finance page's account numbers are sums of what the owner typed in, not figures from a bank: report them as they are and do not give financial advice. Calorie numbers the app works out are estimates, so call them "about".
 
 Reply in the language the owner writes in, in plain short sentences and without markdown: the chat shows your text exactly as written. In Hebrew, avoid gendered forms of address: use plural or impersonal forms.`;
   }

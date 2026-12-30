@@ -129,7 +129,8 @@
     }
   }
 
-  /* A removal waits for a yes: the question sits in the conversation, the keeping answer first. */
+  /* A removal, or an event for Google Calendar, waits for a yes: the question sits in the
+     conversation, the answer that changes nothing first. */
   function confirm(ask) {
     return new Promise((resolve) => {
       if (status) status.hidden = true;
@@ -146,7 +147,7 @@
       const answer = (value) => {
         pendingAsk = null;
         item.remove();
-        if (!value) say('did', `לא הוסר: ${ask.question.replace(/^להסיר את /, '').replace(/\?$/, '')}`);
+        if (!value) say('did', ask.declined || `לא הוסר: ${ask.question.replace(/^להסיר את /, '').replace(/\?$/, '')}`);
         if (status) status.hidden = false;
         input.focus();
         resolve(value);

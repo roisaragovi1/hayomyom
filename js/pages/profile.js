@@ -14,6 +14,8 @@
   const state = {
     all: {}, restore: null, backup: null, claude: null, car: false, carNote: '',
     pin: false, planForm: false, planDraft: null, planError: '', planField: '', planNote: '', planBusy: false,
+    /* Adding to Google Calendar: the line being added, the last one that failed, and the events added in this visit. */
+    adding: '', addError: null, added: [],
   };
   const BACKUP_KEY = 'daily-life:backup-at';
   const MAX_FILE = 5 * 1024 * 1024;
@@ -174,7 +176,8 @@
     : '');
 
   /* Opens Google Calendar with the block filled in; saving it there is the owner's own press.
-     The app itself only reads the calendar. Once saved there, the block holds its hour here too. */
+     This is the way in when the calendar is not connected here, and the way around when adding
+     from the app did not work. Once saved there, the block holds its hour here too. */
   function calendarLink(iso, item) {
     const point = (min) => `${iso.replace(/-/g, '')}T${planner.toClock(min).replace(':', '')}00`;
     /* Times with no zone: Google Calendar reads them in the calendar's own time zone. */
@@ -182,33 +185,53 @@
     return `https://calendar.google.com/calendar/render?${query}`;
   }
 
+  /* What can go into Google Calendar from here: a block the plan proposes, and a mission with an
+     hour that is still open and is not there already. */
+  const addable = (item) => !item.allDay && (item.source === 'plan'
+    || (item.source === 'mission' && !item.done && !item.inCalendar));
+
   /* One line of a day: something that stands there (a meeting, a mission with an hour), or a block the plan proposes. */
-  function slotRow(iso, item) {
+  function slotRow(iso, item, canAdd) {
     const planned = item.source === 'plan';
     const kind = item.kind || '';
+    const key = `${iso}-${item.from}-${item.source}`;
     const meta = [];
     if (planned) meta.push('מוצע');
-    else meta.push(item.source === 'calendar' ? 'יומן Google' : 'משימה');
+    else if (item.source === 'calendar') meta.push(state.added.includes(item.id) ? 'יומן Google · נוסף עכשיו' : 'יומן Google');
+    else meta.push(item.inCalendar ? 'משימה · ביומן Google' : 'משימה');
     if (planned && item.wet) meta.push(kind === 'work' ? 'בשעות הגשם' : 'צפוי גשם');
-    const pin = planned && state.pin
-      ? `<a class="btn btn--quiet btn--small" href="${esc(calendarLink(iso, item))}" target="_blank" rel="noopener" data-key="pin-${iso}-${item.from}" aria-label="קביעת ${esc(item.title)}, ${esc(dayLabel(iso))}, ${span(item)}, ביומן Google">קביעה</a>`
+    const where = `${esc(item.title)}, ${esc(dayLabel(iso))}, ${span(item)}`;
+    let pin = '';
+    if (state.pin && addable(item)) {
+      if (canAdd) {
+        const busy = state.adding === key;
+        pin = `<button type="button" class="btn btn--quiet btn--small" data-action="cal-add" data-iso="${iso}" data-from="${item.from}" data-to="${item.to}" data-source="${item.source}" data-title="${esc(item.title)}"${
+          item.source === 'mission' ? ` data-id="${esc(item.id)}"` : ''} data-key="pin-${key}" aria-label="הוספת ${where}, ליומן Google"${state.adding ? ' disabled' : ''}>${busy ? 'מוסיף…' : 'הוספה'}</button>`;
+      } else if (planned) {
+        pin = `<a class="btn btn--quiet btn--small" href="${esc(calendarLink(iso, item))}" target="_blank" rel="noopener" data-key="pin-${key}" aria-label="קביעת ${where}, ביומן Google">קביעה</a>`;
+      }
+    }
+    /* Adding did not work: say why here, beside the line, with the way around it. */
+    const failed = state.addError && state.addError.key === key
+      ? `<p class="error row__wide" role="alert" tabindex="-1" data-key="add-err">${ui.icon('alert')}<span>${esc(DL.calendar.explainAdd(state.addError.problem))} <a class="link-btn" href="${esc(calendarLink(iso, item))}" target="_blank" rel="noopener">פתיחת יומן Google עם האירוע מוכן</a></span></p>`
       : '';
-    return `<li class="row row--slot${pin ? ' has-action' : ''}${item.done ? ' is-done' : ''}">
+    return `<li class="row row--slot${pin ? ' has-action' : ''}${item.done ? ' is-done' : ''}" tabindex="-1" data-key="slot-${iso}-${item.from}">
       <span class="row__icon" aria-hidden="true">${ui.icon(ICONS[kind] || 'missions')}</span>
       <div class="row__main"><p class="row__title">${esc(item.title)}</p><p class="row__meta">${meta.join(' · ')}</p></div>
       <p class="row__value">${span(item)}</p>
       ${pin}
+      ${failed}
     </li>`;
   }
 
   const clockRange = (list) => DL.join(list.map((r) => ltr(`${pad(r.from)}:00–${pad(r.to)}:00`)));
 
-  function dayBlock(d) {
+  function dayBlock(d, canAdd) {
     const rain = d.rain && d.rain.length
       ? `<p class="day-note">${ui.icon('rain')}<span>גשם צפוי: ${clockRange(d.rain)}</span></p>`
       : '';
     let body;
-    if (d.items.length) body = `<ul>${d.items.map((item) => slotRow(d.iso, item)).join('')}</ul>`;
+    if (d.items.length) body = `<ul>${d.items.map((item) => slotRow(d.iso, item, canAdd)).join('')}</ul>`;
     else body = `<p class="empty">${d.rest ? 'יום מנוחה: לא משובץ בו דבר.' : 'אין פגישות, ולא שובץ דבר.'}</p>`;
     return `<h3 class="group-label">${esc(dayLabel(d.iso))}</h3>${rain}${body}`;
   }
@@ -286,13 +309,16 @@
     const cfg = v.settings;
     const usable = c.configured && c.onWeb;
     const planned = v.days.some((d) => d.items.some((item) => item.source === 'plan'));
+    /* With the calendar connected, the app adds the event itself; missions with an hour can go in too. */
+    const canAdd = c.canAdd;
+    const pinnable = planned || (canAdd && v.days.some((d) => d.items.some((item) => item.source === 'mission' && addable(item))));
 
     const rules = `אימונים ועבודה משובצים בין ${ltr(cfg.wake)} ל-${ltr(cfg.end)}, סביב הפגישות${weather.info().has ? ': אימונים בשעות יבשות, ועבודה קודם כול בשעות של גשם' : ''}.`;
     let calendarLine = '';
     if (c.status === 'working') {
       calendarLine = `<p class="section__intro" role="status" tabindex="-1" data-key="act-cal">${c.connected ? 'היומן מתרענן…' : 'מתחבר ליומן. Google פותח חלון משלו לאישור.'}</p>`;
     } else if (c.connected) {
-      calendarLine = `<p class="section__intro">הפגישות מיומן Google, לקריאה בלבד. עודכן ${esc(dates.relative(c.at))}, ${esc(ltr(dates.time(c.at)))}.</p>${calendarError(c)}`;
+      calendarLine = `<p class="section__intro">הפגישות מיומן Google. האפליקציה קוראת אותו, ומוסיפה אליו רק אירוע שנבחר כאן. עודכן ${esc(dates.relative(c.at))}, ${esc(ltr(dates.time(c.at)))}.</p>${calendarError(c)}`;
     } else if (usable) {
       calendarLine = `<p class="section__intro">יומן Google עוד לא מחובר, ולכן מופיעות כאן רק משימות שיש להן שעה.</p>${calendarError(c)}`;
     }
@@ -318,13 +344,17 @@
       }
     }
 
-    const pinNote = state.pin
-      ? '<p class="section__intro" tabindex="-1" data-key="note-pin">״קביעה״ פותחת את יומן Google עם האירוע מוכן, ושם שומרים אותו. אירוע שנשמר שם שומר על השעה שלו גם כאן, וההתראה מגיעה מהיומן.</p>'
-      : '';
+    let pinNote = '';
+    if (state.pin && canAdd) {
+      pinNote = '<p class="section__intro" tabindex="-1" data-key="note-pin">״הוספה״ שומרת את האירוע ביומן Google, וההתראה מגיעה מהיומן. בפעם הראשונה Google פותח חלון ומבקש אישור. האישור שלו כולל גם שינוי ומחיקה של אירועים ביומנים שלך; האפליקציה רק מוסיפה את מה שנבחר כאן.</p>';
+    } else if (state.pin) {
+      pinNote = '<p class="section__intro" tabindex="-1" data-key="note-pin">״קביעה״ פותחת את יומן Google עם האירוע מוכן, ושם שומרים אותו. אירוע שנשמר שם שומר על השעה שלו גם כאן, וההתראה מגיעה מהיומן.</p>';
+    }
     const controls = state.planForm ? planForm() : `<div class="btn-row">
         <button type="button" class="btn btn--quiet" data-action="plan-refresh" data-key="act-cal">רענון</button>
         ${usable && !c.connected && c.status !== 'working' ? '<button type="button" class="btn btn--quiet" data-action="cal-connect" data-key="act-cal-on">חיבור יומן Google</button>' : ''}
-        ${planned ? `<button type="button" class="btn btn--quiet" data-action="plan-pin" data-key="act-pin" aria-pressed="${state.pin ? 'true' : 'false'}">${state.pin ? 'סיום הקביעה' : 'קביעה ביומן Google'}</button>` : ''}
+        ${pinnable || state.pin ? `<button type="button" class="btn btn--quiet" data-action="plan-pin" data-key="act-pin" aria-pressed="${state.pin ? 'true' : 'false'}">${
+          canAdd ? (state.pin ? 'סיום ההוספה' : 'הוספה ליומן Google') : (state.pin ? 'סיום הקביעה' : 'קביעה ביומן Google')}</button>` : ''}
         <button type="button" class="btn btn--quiet" data-action="plan-open" data-key="act-plan">הגדרות היומן</button>
       </div>`;
 
@@ -334,7 +364,7 @@
       id: 'meetings',
       body: `<p class="section__intro">${esc(weekLine(v.week))} ${rules}${esc(laterLine(v.later))}</p>
         ${state.planNote ? `<p class="notice" role="status" tabindex="-1" data-key="note-plan"><span>${esc(state.planNote)}</span></p>` : ''}
-        ${v.days.map(dayBlock).join('')}
+        ${v.days.map((d) => dayBlock(d, canAdd)).join('')}
         ${pinNote}
         ${calendarLine}
         ${state.planBusy ? '' : weatherLine()}
@@ -611,8 +641,36 @@
     },
     'plan-pin'() {
       state.pin = !state.pin;
+      state.addError = null;
+      /* Leaving the mode also frees the buttons, should Google's window never answer. */
+      state.adding = '';
+      if (state.pin) DL.calendar.prepare();
       DL.app.focus(state.pin ? 'note-pin' : 'act-pin');
       DL.app.render();
+    },
+    /* Add one line of the week to Google Calendar. Google's window opens from this press. */
+    'cal-add'({ data }) {
+      if (state.adding) return;
+      const from = Number(data.from);
+      const to = Number(data.to);
+      const key = `${data.iso}-${from}-${data.source}`;
+      const row = `slot-${data.iso}-${from}`;
+      state.adding = key;
+      state.addError = null;
+      DL.app.focus(row);
+      DL.app.render();
+      DL.calendar.add({ title: data.title, date: data.iso, from: planner.toClock(from), to: planner.toClock(to) }).then((event) => {
+        state.adding = '';
+        state.added.push(event.id);
+        DL.app.focus(row);
+        if (data.id) DL.missions.linkEvent(data.id, event.id);
+        else DL.app.render();
+      }, (err) => {
+        state.adding = '';
+        state.addError = { key, problem: err && err.message };
+        DL.app.focus('add-err');
+        DL.app.render();
+      });
     },
     'plan-open'() {
       state.planForm = true;
@@ -803,6 +861,9 @@
       state.claude = null;
       state.carNote = '';
       state.pin = false;
+      state.adding = '';
+      state.addError = null;
+      state.added = [];
       state.planForm = false;
       state.planDraft = null;
       state.planError = '';

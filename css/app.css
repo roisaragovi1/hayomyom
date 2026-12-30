@@ -473,6 +473,8 @@ button.cell:disabled { cursor: default; }
 .icon-btn:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .icon-btn:active { transform: translateY(1px); }
 .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+/* A place-holder the size of the button, so a row with no button keeps its value in line with the others. */
+.icon-btn--none { visibility: hidden; pointer-events: none; }
 
 .link-btn {
   padding: 0;
@@ -542,6 +544,9 @@ button.cell:disabled { cursor: default; }
    A block the plan proposes can carry one small button after the hours. */
 .row--slot { grid-template-columns: 30px minmax(0, 1fr) auto; }
 .row--slot.has-action { grid-template-columns: 30px minmax(0, 1fr) auto auto; }
+/* A line of the week takes the focus after it was added to the calendar: the line itself is the news. */
+.row--slot:focus { outline: none; }
+.row--slot > .error { margin-top: 6px; }
 /* What the forecast says about a day, under the day's name. */
 .day-note { display: flex; align-items: center; gap: 6px; padding-bottom: 6px; font-size: var(--text-sm); color: var(--ink-soft); }
 .day-note .icon { width: 16px; height: 16px; }
@@ -608,6 +613,9 @@ button.cell:disabled { cursor: default; }
 .panel__actions, .btn-row { display: flex; flex-wrap: wrap; gap: 10px; }
 .panel__actions .btn, .btn-row .btn { flex: 1 1 140px; }
 .panel__hint { font-size: var(--text-sm); color: var(--ink-soft); }
+/* The quieter actions of a form that edits something: mark it as happened, remove it. */
+.panel__links { display: flex; flex-wrap: wrap; gap: 0 24px; margin-block: -6px; }
+.panel__links .link-btn { display: inline-flex; align-items: center; min-height: 44px; text-align: start; }
 
 .field { display: grid; gap: 6px; min-width: 0; }
 .field--full { grid-column: 1 / -1; }

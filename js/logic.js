@@ -87,10 +87,92 @@
       const after = new Date(today.getFullYear(), today.getMonth() + 1, 1);
       const nextMonth = dueIn(after.getFullYear(), after.getMonth());
       return f.bills.map((bill) => {
+        /* No fixed day: it is paid every month, and listed after the dated ones. */
+        if (!bill.day) return { ...bill, due: null, inDays: null };
         let due = thisMonth(bill.day);
         if (due < today) due = nextMonth(bill.day);
         return { ...bill, due, inDays: dates.diffDays(today, due) };
-      }).filter((b) => b.inDays <= span).sort((a, b) => a.inDays - b.inDays);
+      }).filter((b) => b.inDays === null || b.inDays <= span)
+        .sort((a, b) => (a.inDays === null ? 1 : b.inDays === null ? -1 : a.inDays - b.inDays));
+    },
+
+    /* The bank account, from what the owner typed: the balance, what is expected, and where that leads.
+       "After" counts everything that is sure, and one month of the regular payments that leave the account
+       itself. A payment charged to a credit card is left out: it is already inside the card's own charge. */
+    account() {
+      const { finance: f } = store.get();
+      const a = f.account;
+      const signed = (e) => (e.kind === 'in' ? e.amount : -e.amount);
+      const sure = a.expected.filter((e) => !e.maybe);
+      const maybe = a.expected.filter((e) => e.maybe);
+      const direct = f.bills.filter((b) => !b.card);
+      const regular = sum(direct, (b) => b.amount);
+      const has = a.balance !== null;
+      const after = has ? a.balance + sum(sure, signed) - regular : null;
+      const today = dates.iso(dates.today());
+      /* Dated first, nearest first; then the ones with no date, in the order they were typed. */
+      const expected = a.expected.map((e, i) => ({ ...e, order: i, late: Boolean(e.date) && e.date < today }))
+        .sort((x, y) => (x.date && y.date ? (x.date < y.date ? -1 : x.date > y.date ? 1 : x.order - y.order) : x.date ? -1 : y.date ? 1 : x.order - y.order));
+      return {
+        has, balance: a.balance, at: a.at, expected,
+        coming: sum(sure.filter((e) => e.kind === 'in'), (e) => e.amount),
+        going: sum(sure.filter((e) => e.kind === 'out'), (e) => e.amount),
+        regular, regularCount: direct.length,
+        after,
+        /* How far below zero the account ends up: what is missing to be in plus. */
+        short: has && after < 0 ? -after : 0,
+        maybe: sum(maybe, signed), maybeCount: maybe.length,
+        afterMaybe: has && maybe.length ? after + sum(maybe, signed) : null,
+      };
+    },
+
+    setBalance(amount) {
+      store.change((s) => {
+        s.finance.account.balance = amount;
+        s.finance.account.at = dates.iso(dates.today());
+      });
+    },
+
+    expectedById: (idValue) => store.get().finance.account.expected.find((e) => e.id === idValue) || null,
+
+    /* Add something expected, or replace the one with the same id. `at` puts it back where it was. Returns the id. */
+    saveExpected({ id: given, name, amount, kind, date, maybe }, at) {
+      const idValue = given || store.id('exp');
+      store.change((s) => {
+        const list = s.finance.account.expected;
+        const next = { id: idValue, name, amount, kind: kind === 'in' ? 'in' : 'out', date: date || '', maybe: maybe === true };
+        const found = list.findIndex((e) => e.id === idValue);
+        if (found >= 0) list[found] = next;
+        else if (Number.isInteger(at) && at >= 0 && at <= list.length) list.splice(at, 0, next);
+        else list.push(next);
+      });
+      return idValue;
+    },
+
+    removeExpected(idValue) {
+      store.change((s) => {
+        s.finance.account.expected = s.finance.account.expected.filter((e) => e.id !== idValue);
+      });
+    },
+
+    /* It happened: the balance moves by it, and it leaves the list. Needs a balance to move. */
+    settleExpected(idValue) {
+      const item = finance.expectedById(idValue);
+      if (!item || store.get().finance.account.balance === null) return false;
+      store.change((s) => {
+        const a = s.finance.account;
+        a.balance += item.kind === 'in' ? item.amount : -item.amount;
+        a.at = dates.iso(dates.today());
+        a.expected = a.expected.filter((e) => e.id !== idValue);
+      });
+      return true;
+    },
+
+    /* Put the account back as it was before a change that is being taken back. */
+    restoreAccount(before) {
+      store.change((s) => {
+        s.finance.account = { balance: before.balance, at: before.at, expected: before.expected.map((e) => ({ ...e })) };
+      });
     },
 
     categoryName(idValue) {
@@ -137,10 +219,10 @@
     },
 
     /* Add a bill, or replace the one with the same id. Returns the id. */
-    saveBill({ id: given, name, amount, day }) {
+    saveBill({ id: given, name, amount, day, card }) {
       const idValue = given || store.id('bill');
       store.change((s) => {
-        const next = { id: idValue, name, amount, day };
+        const next = { id: idValue, name, amount, day: day || 0, card: card === true };
         const at = s.finance.bills.findIndex((b) => b.id === idValue);
         if (at >= 0) s.finance.bills[at] = next;
         else s.finance.bills.push(next);
@@ -284,16 +366,24 @@
     },
 
     /* `until` is the hour it ends, for something that takes a stretch of the day (a meeting). */
-    add({ date, title, time, until, done, id: keepId }) {
+    add({ date, title, time, until, done, eventId, id: keepId }) {
       const newId = keepId || store.id('ms');
       store.change((s) => {
-        s.missions.push({ id: newId, date, title, time: time || '', until: time && until ? until : '', done: Boolean(done) });
+        s.missions.push({ id: newId, date, title, time: time || '', until: time && until ? until : '', done: Boolean(done), eventId: eventId || '' });
       });
       return newId;
     },
 
     /* "09:00–10:30", "09:00", or '' for a mission with no hour. */
     hours: (m) => (m.time ? DL.ltr(m.until ? `${m.time}–${m.until}` : m.time) : ''),
+
+    /* Remember the Google Calendar event the app added for a mission, so the two show as one. */
+    linkEvent(idValue, eventId) {
+      store.change((s) => {
+        const m = s.missions.find((x) => x.id === idValue);
+        if (m) m.eventId = String(eventId || '');
+      });
+    },
 
     toggle(idValue) {
       store.change((s) => {
