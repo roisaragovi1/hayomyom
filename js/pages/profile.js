@@ -13,9 +13,16 @@
   const state = {
     all: {}, claude: null, car: false, carNote: '',
     pin: false, planForm: false, planDraft: null, planError: '', planField: '', planNote: '', planBusy: false,
-    /* Adding to Google Calendar: the line being added, the last one that failed, and the events added in this visit. */
-    adding: '', addError: null, added: [],
+    /* Adding to Google Calendar: the line being added ('all' while every workout is), the last one that
+       failed, and the events added in this visit. batch: how adding every workout at once is going,
+       or went: { done, total, wet, problem, over }. */
+    adding: '', addError: null, added: [], batch: null,
   };
+  /* Each press on "add every workout" is a run of its own; leaving the adding mode, or the page, ends the run
+     before its next event. batchFlying: an event of such a run is still on its way to Google, and until it
+     lands a new run does not start, so that no workout is added twice. */
+  let batchRun = 0;
+  let batchFlying = 0;
   /* Installing to the home screen. offer: the browser's own offer to install, kept until it is asked for
      (only a browser that can install the app this way makes one). done: it was installed in this visit.
      said: the last line said about it. Kept apart from `state`: the offer outlives a visit to the page. */
@@ -195,6 +202,46 @@
   const addable = (item) => !item.allDay && (item.source === 'plan'
     || (item.source === 'mission' && !item.done && !item.inCalendar));
 
+  /* The workouts the plan proposes in the 7 days, in order, each with whether rain is forecast at its hour. */
+  function proposedWorkouts(v) {
+    const list = [];
+    v.days.forEach((d) => d.items.forEach((item) => {
+      if (item.source === 'plan' && !item.allDay && (item.kind === 'strength' || item.kind === 'run')) {
+        list.push({ iso: d.iso, title: item.title, from: item.from, to: item.to, wet: Boolean(item.wet) });
+      }
+    }));
+    return list;
+  }
+
+  /* Every proposed workout into Google Calendar in one press: the button, and how the last press is going or went.
+     A workout with rain forecast at its hour stays out of it, and keeps its own button. */
+  function batchPart(v) {
+    const b = state.batch;
+    let line = '';
+    if (b && !b.over) {
+      /* A number never follows the word Google with only a full stop between them: the line would show them swapped. */
+      const sofar = b.done ? `נוספו עד עכשיו ${b.done} מתוך ${b.total}.` : 'ייתכן ש-Google יפתח חלון לאישור.';
+      line = `<p class="notice" role="status" tabindex="-1" data-key="note-batch"><span>מוסיף את האימונים ליומן Google. ${sofar}</span></p>`;
+    } else if (b && b.problem) {
+      const why = DL.calendar.explainAdd(b.problem);
+      const text = b.done
+        ? `${plural(b.done, 'אימון אחד נוסף', 'אימונים נוספו')} מתוך ${b.total}, ואז ההוספה נעצרה. ${why}`
+        : why.replace('האירוע לא נוסף', 'האימונים לא נוספו');
+      line = `<p class="error" role="alert" tabindex="-1" data-key="note-batch">${ui.icon('alert')}<span>${esc(text)}</span></p>`;
+    } else if (b) {
+      const out = !b.wet ? '' : b.wet === 1
+        ? ' אימון אחד נשאר בחוץ כי צפוי בו גשם, ואפשר להוסיף אותו בנפרד.'
+        : ` נשארו בחוץ ${b.wet} אימונים שצפוי בהם גשם, ואפשר להוסיף אותם בנפרד.`;
+      line = `<p class="notice" role="status" tabindex="-1" data-key="note-batch"><span>${esc(`${plural(b.total, 'אימון אחד נוסף', 'אימונים נוספו')} ליומן Google.${out}`)}</span></p>`;
+    }
+    const dry = proposedWorkouts(v).filter((w) => !w.wet).length;
+    const button = dry && !(b && !b.over)
+      ? `<p class="stack-top"><button type="button" class="btn btn--quiet btn--wide" data-action="cal-add-all" data-key="act-add-all"${state.adding || batchFlying ? ' disabled' : ''}>${ui.icon('plus')}${
+        dry === 1 ? 'הוספת האימון המוצע' : `הוספת ${dry} האימונים המוצעים`}</button></p>`
+      : '';
+    return line + button;
+  }
+
   /* One line of a day: something that stands there (a meeting, a mission with an hour), or a block the plan proposes. */
   function slotRow(iso, item, canAdd) {
     const planned = item.source === 'plan';
@@ -371,6 +418,7 @@
         ${state.planNote ? `<p class="notice" role="status" tabindex="-1" data-key="note-plan"><span>${esc(state.planNote)}</span></p>` : ''}
         ${v.days.map((d) => dayBlock(d, canAdd)).join('')}
         ${pinNote}
+        ${state.pin && canAdd ? batchPart(v) : ''}
         ${calendarLine}
         ${state.planBusy ? '' : weatherLine()}
         ${controls}
@@ -653,8 +701,11 @@
     'plan-pin'() {
       state.pin = !state.pin;
       state.addError = null;
-      /* Leaving the mode also frees the buttons, should Google's window never answer. */
+      /* Leaving the mode also frees the buttons, should Google's window never answer,
+         and stops adding every workout before its next event. */
       state.adding = '';
+      state.batch = null;
+      batchRun += 1;
       if (state.pin) DL.calendar.prepare();
       DL.app.focus(state.pin ? 'note-pin' : 'act-pin');
       DL.app.render();
@@ -680,6 +731,53 @@
         state.adding = '';
         state.addError = { key, problem: err && err.message };
         DL.app.focus('add-err');
+        DL.app.render();
+      });
+    },
+    /* Add every workout the week proposes in a dry hour, one after another, as they stand at this press.
+       Google's window opens from the press, once. */
+    'cal-add-all'() {
+      if (state.adding || batchFlying) return;
+      const all = proposedWorkouts(planner.view());
+      const list = all.filter((w) => !w.wet);
+      if (!list.length) return;
+      batchRun += 1;
+      const run = batchRun;
+      const batch = { done: 0, total: list.length, wet: all.length - list.length, problem: '', over: false };
+      const onPage = () => document.body.dataset.page === 'profile';
+      const going = () => run === batchRun && onPage();
+      state.adding = 'all';
+      state.addError = null;
+      state.batch = batch;
+      DL.app.focus('note-batch');
+      DL.app.render();
+      const step = (i) => {
+        if (i >= list.length || !going()) return Promise.resolve();
+        const w = list[i];
+        batchFlying += 1;
+        return DL.calendar.add({ title: w.title, date: w.iso, from: planner.toClock(w.from), to: planner.toClock(w.to) }).then((event) => {
+          batchFlying -= 1;
+          batch.done = i + 1;
+          if (going()) {
+            state.added.push(event.id);
+            DL.app.render();
+          }
+          return step(i + 1);
+        }, (err) => {
+          batchFlying -= 1;
+          throw err;
+        });
+      };
+      step(0).catch((err) => { batch.problem = (err && err.message) || 'write'; }).then(() => {
+        if (!going()) {
+          /* The run was left in the middle. The last event may have landed since: show the week as it stands,
+             unless the settings form is open, where a redraw would empty a field being typed in. */
+          if (onPage() && !state.planForm) DL.app.render();
+          return;
+        }
+        state.adding = '';
+        batch.over = true;
+        DL.app.focus('note-batch');
         DL.app.render();
       });
     },
@@ -841,6 +939,8 @@
       state.adding = '';
       state.addError = null;
       state.added = [];
+      state.batch = null;
+      batchRun += 1;
       state.planForm = false;
       state.planDraft = null;
       state.planError = '';

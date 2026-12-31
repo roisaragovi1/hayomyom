@@ -5,7 +5,10 @@
    - Inside an exercise: three rounds, each a little longer than the one before ("4 · 6 · 8").
    - Across workouts: every family of exercises has levels. After the ladder the owner says how it
      felt, and that answer moves the level up, keeps it, or moves it down.
-   Each level has two exercises that take turns, so two workouts in a row are never the same. */
+   Each level has two exercises that take turns, so two workouts in a row are never the same.
+
+   A gradual plan can set the pace instead: until a date of the owner's choosing it adds one level
+   at a time, at even gaps. The answers still move a level up or down around it. */
 (function (DL) {
   'use strict';
 
@@ -164,7 +167,44 @@
   const STRENGTH_MINUTES = 40;
   const WARM_UP = 5;
 
-  const level = (family) => Math.max(1, Math.round(store.get().workouts.levels[family] || 1));
+  /* ---- A gradual plan: workouts.ramp = { until, steps: [{ from, strength, run }] } ----
+     Each step is the Sunday a rise starts on, with the levels the plan has added by then, to every
+     strength family and to the run. The first step is the week the plan was made in: 0 and 0.
+     What the plan added is never written into `levels`. A family's level is its own level plus the
+     plan's part, so the save does not change on the day a rise starts, and two devices cannot
+     disagree about it. The key is there only while a plan is. */
+  const RAMP_WEEKS = 104;
+  /* The most levels one plan adds to strength, or to the run. */
+  const RAMP_MOST = 10;
+  const kindOf = (family) => (family === 'run' ? 'run' : 'strength');
+  const weekNow = () => dates.iso(dates.startOfWeek(dates.today()));
+
+  /* The levels the plan has added to this family by now. */
+  function liftIn(w, family) {
+    if (!w.ramp) return 0;
+    const week = weekNow();
+    let at = null;
+    w.ramp.steps.forEach((step) => { if (step.from <= week) at = step; });
+    return at ? at[kindOf(family)] : 0;
+  }
+  /* The family's own level, which the answers move. Under a plan it may stand below 1. */
+  function ownIn(w, family) {
+    const value = Math.round(Number(w.levels[family]));
+    return Number.isFinite(value) && w.levels[family] != null ? value : 1;
+  }
+  const levelIn = (w, family) => Math.max(1, ownIn(w, family) + liftIn(w, family));
+  const level = (family) => levelIn(store.get().workouts, family);
+  /* A plan sets the pace until its date has passed. */
+  const pacing = () => { const r = store.get().workouts.ramp; return Boolean(r) && dates.iso(dates.today()) <= r.until; };
+  /* The Sunday the plan next raises this family, or null. */
+  function nextRise(family) {
+    const w = store.get().workouts;
+    if (!w.ramp) return null;
+    const week = weekNow();
+    const now = liftIn(w, family);
+    const step = w.ramp.steps.find((x) => x.from > week && x[kindOf(family)] > now);
+    return step ? step.from : null;
+  }
   const familyName = (family) => (family === 'run' ? 'ריצה' : LIBRARY[family] ? LIBRARY[family].name : family);
 
   /* The exercise for a family at a level. Past the last level the exercise stays and its ladder grows. */
@@ -201,9 +241,17 @@
   function outcome(item) {
     const w = store.get().workouts;
     const lv = item.level;
-    if (item.effort === 'easy') return { level: lv + 1, text: `בפעם הבאה: רמה ${lv + 1}` };
-    if (item.effort === 'hard') return lv > 1 ? { level: lv - 1, text: `בפעם הבאה: רמה ${lv - 1}` } : { level: 1, text: 'נשארים ברמה 1' };
+    /* A rise of the plan that began while this workout was open: the next time stands that much higher. */
+    const up = w.ramp ? Math.max(0, levelIn(w, item.family) - lv) : 0;
+    const say = (to) => (to === lv ? `נשארים ברמה ${lv}` : `בפעם הבאה: רמה ${to}`);
+    if (item.effort === 'easy') return { level: lv + 1, text: say(lv + 1 + up) };
+    if (item.effort === 'hard') return { level: Math.max(1, lv - 1), text: say(Math.max(1, lv - 1) + up) };
     if (item.effort === 'ok') {
+      /* While a plan sets the pace, "right" keeps the level: the plan raises it on its own days. */
+      if (pacing()) {
+        const rise = nextRise(item.family);
+        return { level: lv, text: up || !rise ? say(lv + up) : `נשארים ברמה ${lv} עד העלייה הבאה בתוכנית, ב-${dates.dayMonth(dates.parse(rise))}` };
+      }
       const run = (w.steady[item.family] || 0) + 1;
       if (run >= STEADY) return { level: lv + 1, text: `${STEADY} פעמים מתאים ברצף. בפעם הבאה: רמה ${lv + 1}` };
       return { level: lv, text: `נשארים ברמה ${lv}` };
@@ -221,6 +269,15 @@
       const lv = level(family);
       return { family, level: lv, ex: exerciseAt(family, lv, w.turns[family] || 0).id, effort: null };
     });
+  }
+
+  /* Write what the plan added into the levels themselves, and take the plan away. */
+  function settle(w) {
+    if (!w.ramp) return;
+    FAMILIES.concat(['run']).forEach((family) => {
+      if (liftIn(w, family) || w.levels[family] != null) w.levels[family] = levelIn(w, family);
+    });
+    delete w.ramp;
   }
 
   const training = {
@@ -260,21 +317,24 @@
       const a = store.get().workouts.active;
       if (!a) return null;
       const done = a.items.filter((it) => it.effort);
-      const moves = [];
       const session = { id: store.id('ws'), date: a.date, kind: a.kind, items: done.map((it) => ({ ...it })) };
+      const paced = pacing();
       store.change((s) => {
         const w = s.workouts;
         done.forEach((it) => {
           const next = outcome(it);
           w.turns[it.family] = (w.turns[it.family] || 0) + 1;
-          if (it.effort === 'ok' && next.level === it.level) w.steady[it.family] = (w.steady[it.family] || 0) + 1;
+          if (it.effort === 'ok' && next.level === it.level && !paced) w.steady[it.family] = (w.steady[it.family] || 0) + 1;
           else w.steady[it.family] = 0;
-          if (next.level !== it.level) moves.push({ family: it.family, from: it.level, to: next.level });
-          w.levels[it.family] = next.level;
+          /* Under a plan the answer moves the family's own level, and the plan's part stays on top of it. */
+          if (w.ramp) w.levels[it.family] = Math.max(1 - liftIn(w, it.family), ownIn(w, it.family) + next.level - it.level);
+          else w.levels[it.family] = next.level;
         });
         w.sessions.push(session);
         w.active = null;
       });
+      /* The level each family stands at now, where it is not the one just trained at. */
+      const moves = done.map((it) => ({ family: it.family, from: it.level, to: level(it.family) })).filter((m) => m.to !== m.from);
       return { session, moves };
     },
 
@@ -297,6 +357,93 @@
     restore(session) {
       store.change((s) => { s.workouts.sessions.push(session); });
     },
+
+    /* ---- The gradual plan ---- */
+
+    /* The plan as the page shows it, or null: what it has added so far, what is left, and the rises
+       still to come, soonest first. `over`: its date has passed, and the answers set the pace again. */
+    ramp() {
+      const w = store.get().workouts;
+      const r = w.ramp;
+      if (!r) return null;
+      const week = weekNow();
+      const last = r.steps[r.steps.length - 1];
+      const added = { strength: liftIn(w, 'pull'), run: liftIn(w, 'run') };
+      const rises = [];
+      r.steps.forEach((step, i) => {
+        if (!i || step.from <= week) return;
+        const before = r.steps[i - 1];
+        rises.push({
+          from: step.from, strength: step.strength - before.strength, run: step.run - before.run,
+          weeksAway: Math.round(dates.diffDays(dates.parse(week), dates.parse(step.from)) / 7),
+        });
+      });
+      return {
+        until: r.until, over: dates.iso(dates.today()) > r.until, added,
+        total: { strength: last.strength, run: last.run },
+        left: { strength: last.strength - added.strength, run: last.run - added.run },
+        rises,
+      };
+    },
+
+    /* A plan that starts this week and by `until` has added `strength` levels to every strength
+       family and `run` levels to the run. The weeks up to that date are cut into equal stretches:
+       one at today's level and one for each rise, so the last stretch already stands at the top.
+       One level rises at a time: strength and the run never rise in the same week.
+       Returns { until, steps } or { problem: 'date' | 'past' | 'far' | 'same' | 'short', weeks, total }. */
+    rampFor({ strength, run, until }) {
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(String(until || '')) ? dates.parse(until) : null;
+      if (!day || dates.iso(day) !== until) return { problem: 'date' };
+      const today = dates.today();
+      if (until <= dates.iso(today)) return { problem: 'past' };
+      const first = dates.startOfWeek(today);
+      const weeks = Math.round(dates.diffDays(first, dates.startOfWeek(day)) / 7) + 1;
+      if (weeks > RAMP_WEEKS) return { problem: 'far' };
+      const add = { strength, run };
+      const total = strength + run;
+      if (!total) return { problem: 'same' };
+      /* Every rise needs a week of its own. */
+      if (weeks < total + 1) return { problem: 'short', weeks, total };
+      const got = { strength: 0, run: 0 };
+      const steps = [{ from: dates.iso(first), ...got }];
+      const share = (kind) => (add[kind] ? got[kind] / add[kind] : 1);
+      for (let n = 1; n <= total; n++) {
+        /* The kind that is furthest behind its own way rises next; level with each other, the run. */
+        const kind = share('strength') < share('run') ? 'strength' : 'run';
+        got[kind] += 1;
+        steps.push({ from: dates.iso(dates.addDays(first, 7 * Math.round((n * weeks) / (total + 1)))), ...got });
+      }
+      return { until, steps };
+    },
+
+    /* A new plan starts this week from the levels of today: what an earlier plan added stays. */
+    setRamp(plan) {
+      store.change((s) => {
+        settle(s.workouts);
+        s.workouts.ramp = { until: plan.until, steps: plan.steps.map((x) => ({ from: x.from, strength: x.strength, run: x.run })) };
+      });
+    },
+
+    /* The plan goes, and every level stays where it stands. Returns what was there, for putting it back. */
+    clearRamp() {
+      const w = store.get().workouts;
+      if (!w.ramp) return null;
+      const before = { ramp: w.ramp, levels: { ...w.levels } };
+      store.change((s) => { settle(s.workouts); });
+      return before;
+    },
+
+    restoreRamp(before) {
+      if (!before || !before.ramp) return;
+      store.change((s) => {
+        s.workouts.levels = { ...before.levels };
+        s.workouts.ramp = before.ramp;
+      });
+    },
+
+    RAMP_WEEKS, RAMP_MOST,
+    /* The last level of each ladder that brings something new: exercises, or a longer run. */
+    TOP: { strength: LIBRARY.pull.levels.length, run: RUNS.length },
   };
 
   DL.training = training;

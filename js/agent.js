@@ -41,6 +41,7 @@
   }
   /* Text as it is shown in the app, without the marks that keep numbers in order on a Hebrew page. */
   const plain = (s) => String(s).replace(/[\u2066-\u2069]/g, '');
+  const levelsWord = (n) => `עוד ${plain(DL.plural(n, 'רמה אחת', 'רמות'))}`;
   /* A real calendar date as YYYY-MM-DD. `past` refuses dates after today. */
   function date(v, name, opts) {
     if (!given(v)) {
@@ -151,7 +152,20 @@
         workout_in_progress: w.active ? w.active.kind : null,
         next_strength_workout: plan('strength'),
         next_run: plan('run')[0],
+        /* The levels climbing one step at a time until a date, or null when only the answers move them. */
+        gradual_plan: read.ramp(),
         last_workouts: DL.workouts.history(8).map((s) => ({ id: s.id, date: s.date, kind: s.kind })),
+      };
+    },
+    ramp() {
+      const r = DL.training.ramp();
+      if (!r) return null;
+      return {
+        until: r.until,
+        date_has_passed: r.over,
+        levels_added_so_far: { strength: r.added.strength, run: r.added.run },
+        levels_still_to_come: { strength: r.left.strength, run: r.left.run },
+        coming_rises: r.rises.map((x) => ({ week_starting: x.from, raises: x.strength ? 'strength' : 'run' })),
       };
     },
     food() {
@@ -640,6 +654,53 @@
       },
     },
     {
+      name: 'set_workout_plan',
+      description: 'Make the workouts harder gradually until a date, without changing how many there are in a week: starting this week at today\'s levels, one level is added at a time, at even gaps, to all the strength exercises or to the run, until the date. Call this when the owner asks to raise the level of their training over the coming weeks or months, or to change such a plan. It replaces a plan that already stands, and what that plan already added stays. While a plan runs, the answer "right" after an exercise keeps its level, "too easy" puts it one level ahead and "too hard" one level back.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          until: { type: 'string', description: 'The date the plan runs to, as YYYY-MM-DD. After today, at most two years ahead.' },
+          strength_levels_to_add: { type: 'integer', description: 'How many levels to add to every strength exercise by the date, 0 to 10. Level 5 is the last with new exercises; above it the same exercises get longer.' },
+          run_levels_to_add: { type: 'integer', description: 'How many levels to add to the run by the date, 0 to 10. Level 9 is a 30 minute run without walking.' },
+        },
+        required: ['until', 'strength_levels_to_add', 'run_levels_to_add'],
+      },
+      run(input) {
+        const most = DL.training.RAMP_MOST;
+        const add = { strength: whole(input.strength_levels_to_add, 'strength_levels_to_add', 0, most), run: whole(input.run_levels_to_add, 'run_levels_to_add', 0, most) };
+        const until = date(input.until, 'until', { required: true });
+        const plan = DL.training.rampFor({ ...add, until });
+        const WHY = {
+          date: 'until must be a real date written as YYYY-MM-DD.',
+          past: `until must be after today (${todayIso()}).`,
+          far: 'until is too far: a plan runs for two years at most.',
+          same: 'Both numbers are 0, so there is nothing to add.',
+          short: `There are ${plan.weeks} week(s) until that date, and adding ${plan.total} level(s) one at a time needs at least ${plan.total + 1}. Ask for a later date or fewer levels.`,
+        };
+        if (plan.problem) throw new Bad(WHY[plan.problem]);
+        DL.training.setRamp(plan);
+        const parts = [add.strength ? `כוח: ${levelsWord(add.strength)}` : '', add.run ? `ריצה: ${levelsWord(add.run)}` : ''].filter(Boolean);
+        return {
+          result: { saved: true, plan: read.ramp() },
+          did: `נשמרה תוכנית הדרגתית עד ${plain(dates.dayMonth(dates.parse(until)))}. ${parts.join(', ')}`,
+        };
+      },
+    },
+    {
+      name: 'remove_workout_plan',
+      description: 'Remove the gradual workout plan. Every level stays where it stands today, and from then on only the answers after an exercise move it. Call this only when the owner asks to cancel or remove the plan.',
+      input_schema: { type: 'object', properties: {} },
+      /* The question the owner is asked before the removal runs. */
+      confirm() {
+        if (!DL.training.ramp()) throw new Bad('There is no gradual plan to remove.');
+        return { question: 'לבטל את התוכנית ההדרגתית?', yes: 'לבטל', no: 'להשאיר', declined: 'התוכנית ההדרגתית נשארה כמו שהיא' };
+      },
+      run() {
+        if (!DL.training.clearRamp()) throw new Bad('There is no gradual plan to remove.');
+        return { result: { removed: true, levels_stay_as_they_are: true }, did: 'התוכנית ההדרגתית בוטלה. הרמות נשארות כמו שהן היום' };
+      },
+    },
+    {
       name: 'set_calendar_settings',
       description: 'Change how the week\'s calendar on the Profile page lays out workouts and work: the hour the owner wakes up, the hour their day ends, the weekdays kept free, and the town whose rain forecast is used. Call this when the owner says when they get up or stop for the day, which days to keep free, or which town to take the weather from. Give just what changes. A town\'s name is sent to the Open-Meteo weather service to find it; when the town is not found, nothing is changed.',
       input_schema: {
@@ -819,6 +880,8 @@ Today is ${dates.iso(today)}, ${dates.weekdayLong(today)}. The week runs Sunday 
 Removals show the owner a question in the app before they run. If a tool result says the owner declined, leave the item as it is and say so.
 
 The Profile page shows the week's calendar: meetings from Google Calendar, missions that have an hour, and the workouts and hours of work the app proposes around them from the weekly goals, after the waking hour, with workouts in dry hours and work in rainy ones first. The proposal is not saved and moves when the day changes. When the owner wants a workout or a stretch of work at a certain hour, add a mission with time and until titled "אימון כוח", "ריצה" or "עבודה": the app then counts it toward the week and plans around it. A meeting the owner tells you about is a mission with time and until.
+
+How many workouts there are in a week is the weekly goal (set_goals). How hard they are is the level of each exercise family and of the run: the owner's answer after an exercise moves it, and a gradual plan (set_workout_plan) can raise it one level at a time until a date. read_data, section "workouts", shows the levels of the next workout and the plan. How fast to build up is the owner's to decide: when asked to suggest numbers, offer a modest build-up as a general suggestion, not as medical or training advice.
 
 The Workouts page shows a menu for the day, sized from the owner's weight, height and target weight. It is a general suggestion and not personal nutrition advice: say so when the owner asks what or how much to eat, and call its numbers "about".
 

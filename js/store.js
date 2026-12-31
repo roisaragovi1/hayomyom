@@ -60,7 +60,8 @@
       body: { heightCm: null, targetKg: null, age: null, basis: null, weights: [] },
       workouts: {
         goals: { strength: 3, run: 1 },
-        /* Per exercise family: the level reached, "right" answers in a row, and times trained. */
+        /* Per exercise family: the level reached, "right" answers in a row, and times trained.
+           A gradual plan for the levels, while there is one, sits beside these as `ramp` (see complete() below). */
         levels: {}, steady: {}, turns: {},
         /* The workout in progress: { kind, date, items: [{ family, level, ex, effort }] } */
         active: null,
@@ -128,6 +129,21 @@
       m.until = m.time && hour(m.until) && m.until > m.time ? m.until : '';
       m.eventId = str(m.eventId) ? m.eventId.slice(0, 200) : '';
     });
+    /* A gradual plan for the workout levels: { until, steps: [{ from, strength, run }] }. Each step is the
+       Sunday a rise starts on, with the levels the plan has added by then (training.js): at most 10 of
+       each, never fewer than the step before, and none in the first step.
+       The key is there only while a plan is; one that does not hold up is dropped. */
+    const ramp = s.workouts.ramp;
+    if (ramp !== undefined) {
+      const added = (v) => Number.isInteger(v) && v >= 0 && v <= 10;
+      const stepOk = (x) => isObj(x) && str(x.from) && DAY.test(x.from) && added(x.strength) && added(x.run);
+      const after = (x, before) => x.from > before.from && x.strength >= before.strength && x.run >= before.run;
+      const ok = isObj(ramp) && str(ramp.until) && DAY.test(ramp.until) && all(ramp.steps, stepOk)
+        && ramp.steps.length > 1 && ramp.steps.length <= 21 && !ramp.steps[0].strength && !ramp.steps[0].run
+        && ramp.steps.every((x, i) => !i || after(x, ramp.steps[i - 1]));
+      if (ok) s.workouts.ramp = { until: ramp.until, steps: ramp.steps.map((x) => ({ from: x.from, strength: x.strength, run: x.run })) };
+      else delete s.workouts.ramp;
+    }
     if (s.finance.goal === undefined) s.finance.goal = null;
     const f = s.finance;
     const untouched = f.budget === 0 && f.categories.length === FIRST_CATEGORIES.length

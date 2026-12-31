@@ -7,7 +7,7 @@
   const WEEKS = 4;
   const RECENT = 5;
 
-  /* form: food | profile | log (one open at a time).
+  /* form: food | profile | log | ramp, the gradual plan (one open at a time).
      photo: where a meal photo stands: nokey | working | ready | failed. */
   const state = {
     form: null, error: '', errorField: '', errorForm: '', draft: null,
@@ -183,6 +183,121 @@
         <h3 class="group-label">ריצה · כ-${training.minutes('run', [run])} דק׳ עם חימום ושחרור</h3>
         <ul><li class="row"><div class="row__main"><p class="row__title">${esc(training.runAt(run.level).text)}</p><p class="row__meta">רמה ${run.level}</p></div></li></ul>
         <p class="section__intro">סולם המאמצים: בכל תרגיל שלושה סבבים עולים, ואחריהם מסמנים קל מדי, מתאים או קשה מדי. לפי הסימון הרמה עולה, נשארת או יורדת, והתרגילים מתחלפים מאימון לאימון.</p>`,
+    });
+  }
+
+  /* ---------- A gradual plan: the level climbs one step at a time, until a date ---------- */
+
+  const weeksWords = (n) => (n === 2 ? 'שבועיים' : plural(n, 'שבוע אחד', 'שבועות'));
+  const levelsWords = (n) => plural(n, 'רמה אחת', 'רמות');
+  const risesWords = (n) => plural(n, 'עלייה אחת', 'עליות');
+  /* "5 במרץ", with the year once the day is most of a year away. */
+  function dayWords(iso) {
+    const d = dates.parse(iso);
+    return Math.abs(dates.diffDays(dates.today(), d)) > 300 ? `${dates.dayMonth(d)} ${d.getFullYear()}` : dates.dayMonth(d);
+  }
+  /* Where the levels stand today. Strength has five families, each with a level of its own. */
+  function levelsNow() {
+    const strength = training.FAMILIES.map(training.level);
+    return { low: Math.min(...strength), high: Math.max(...strength), run: training.level('run') };
+  }
+  /* "הכוח עלה 2 רמות והריצה עלתה רמה אחת" */
+  const addedWords = (t) => DL.join([
+    t.strength ? `הכוח עלה ${levelsWords(t.strength)}` : '',
+    t.run ? `הריצה עלתה ${levelsWords(t.run)}` : '',
+  ].filter(Boolean));
+
+  function rampForm(r) {
+    const d = state.draft || {};
+    const now = levelsNow();
+    const going = r && !r.over && r.rises.length > 0;
+    /* A new plan is offered the way to the end of each ladder; a plan being changed, what it has left. */
+    const most = (n) => Math.max(0, Math.min(training.RAMP_MOST, n));
+    const offer = going ? r.left : { strength: most(training.TOP.strength - now.low), run: most(training.TOP.run - now.run) };
+    const value = (key, fallback) => (key in d ? d[key] : fallback == null ? '' : String(fallback));
+    const levels = `inputmode="numeric" min="0" max="${training.RAMP_MOST}" step="1" required`;
+    const tomorrow = dates.iso(dates.addDays(dates.today(), 1));
+    const furthest = dates.iso(dates.addDays(dates.startOfWeek(dates.today()), 7 * training.RAMP_WEEKS - 1));
+    const strengthNow = now.low === now.high ? `היום: רמה ${now.low}.` : `היום: רמות ${now.low} עד ${now.high}.`;
+    const strengthTop = now.low < training.TOP.strength ? ` רמה ${training.TOP.strength} היא האחרונה שיש בה תרגילים חדשים.` : '';
+    /* Words between the two numbers: side by side, a right-to-left line would swap them. */
+    const runTop = now.run < training.TOP.run ? ` רמה ${training.TOP.run} היא ${training.runAt(training.TOP.run).text}.` : '';
+    return `<form class="panel stack-top" data-form="ramp" novalidate>
+      <p class="panel__title">תוכנית הדרגתית</p>
+      <p class="panel__hint">הרמה עולה לבד: רמה אחת בכל פעם, ברווחים שווים, עד התאריך. מספר האימונים בשבוע לא משתנה.</p>
+      ${errorFor('ramp')}
+      <div class="panel__grid">
+        ${ui.field({ bad: bad('ramp'), label: 'כוח: כמה רמות להוסיף', name: 'addStrength', type: 'number', value: value('addStrength', offer.strength), attrs: levels, hint: strengthNow + strengthTop, full: true })}
+        ${ui.field({ bad: bad('ramp'), label: 'ריצה: כמה רמות להוסיף', name: 'addRun', type: 'number', value: value('addRun', offer.run), attrs: levels, hint: `היום: רמה ${now.run}.${runTop}`, full: true })}
+        ${ui.field({ bad: bad('ramp'), label: 'עד תאריך', name: 'until', type: 'date', value: value('until', going && r.until), attrs: `min="${tomorrow}" max="${furthest}" required`, full: true })}
+      </div>
+      <div class="panel__actions">
+        <button type="submit" class="btn">שמירה</button>
+        <button type="button" class="btn btn--quiet" data-action="ramp-close">ביטול</button>
+      </div>
+      ${r ? '<p class="panel__links"><button type="button" class="link-btn" data-action="ramp-remove" data-key="act-ramp-remove">ביטול התוכנית</button></p>' : ''}
+    </form>`;
+  }
+
+  const AWAY = (n) => (n === 1 ? 'בשבוע הבא' : `בעוד ${weeksWords(n)}`);
+  /* How many of the coming rises the page lists. */
+  const RISES_SHOWN = 3;
+
+  function rampSection() {
+    const r = training.ramp();
+    const opener = (label, icon) => (state.form === 'ramp'
+      ? rampForm(r)
+      : `<p class="stack-top"><button type="button" class="btn btn--quiet btn--wide" data-action="ramp-open" data-key="act-ramp">${ui.icon(icon)}${label}</button></p>`);
+    if (!r) {
+      return ui.section({
+        title: 'תוכנית הדרגתית',
+        id: 'wk-ramp',
+        body: `<p class="empty">עוד אין תוכנית. הרמה משתנה רק לפי הסימון שאחרי כל תרגיל.</p>
+          ${noticeFor('ramp')}
+          ${opener('בניית תוכנית הדרגתית', 'plus')}`,
+      });
+    }
+    const until = dayWords(r.until);
+    if (r.over || !r.rises.length) {
+      const done = addedWords(r.added);
+      const text = r.over
+        ? `התוכנית הסתיימה ב-${until}${done ? `: ${done}` : ''}. מאז הרמה משתנה רק לפי הסימון שאחרי כל תרגיל.`
+        : `כל העליות של התוכנית כבר נעשו: ${done}. היא מסתיימת ב-${until}, ואחריו הרמה משתנה רק לפי הסימון שאחרי כל תרגיל.`;
+      return ui.section({
+        title: 'תוכנית הדרגתית',
+        aside: `עד ${esc(until)}`,
+        id: 'wk-ramp',
+        body: `<p class="section__intro">${esc(text)}</p>
+          ${noticeFor('ramp')}
+          ${opener('תוכנית חדשה', 'plus')}`,
+      });
+    }
+    /* Each row says the level the rise leads to, as long as no answer moves it before then. */
+    const now = levelsNow();
+    const at = { strength: now.low === now.high ? now.low : null, run: now.run };
+    const rows = r.rises.slice(0, RISES_SHOWN).map((rise) => {
+      const kind = rise.strength ? 'strength' : 'run';
+      if (at[kind] != null) at[kind] += rise[kind];
+      const name = kind === 'strength' ? 'הכוח עולה' : 'הריצה עולה';
+      return `<li class="row">
+        <div class="row__main"><p class="row__title">${name} ${at[kind] != null ? `לרמה ${at[kind]}` : 'רמה'}</p><p class="row__meta">מ-${esc(dayWords(rise.from))} · ${esc(AWAY(rise.weeksAway))}</p></div>
+      </li>`;
+    }).join('');
+    const left = DL.join([
+      r.left.strength ? `${risesWords(r.left.strength)} בכוח` : '',
+      r.left.run ? `${risesWords(r.left.run)} בריצה` : '',
+    ].filter(Boolean));
+    const one = r.rises.length === 1;
+    const lead = `${one ? 'נשארה' : 'נשארו'} ${left}, ${one ? '' : 'ברווחים שווים '}עד ${until}.${r.rises.length > RISES_SHOWN ? ' אלה שלוש הקרובות:' : ''}`;
+    return ui.section({
+      title: 'תוכנית הדרגתית',
+      aside: `עד ${esc(until)}`,
+      id: 'wk-ramp',
+      body: `<p class="section__intro">${esc(lead)}</p>
+        <ol>${rows}</ol>
+        <p class="section__intro">כל עלייה מוסיפה רמה אחת, ומספר האימונים בשבוע לא משתנה. הסימון אחרי תרגיל ממשיך לעבוד: קל מדי מקדים ברמה אחת, קשה מדי מחזיר רמה אחת.</p>
+        ${noticeFor('ramp')}
+        ${opener('שינוי התוכנית', 'edit')}`,
     });
   }
 
@@ -457,6 +572,7 @@
       </div>
       <div class="page__lists">
         ${sum.active ? nowSection(sum.active) : nextSection()}
+        ${rampSection()}
         ${menuSection()}
         ${caloriesSection()}
         ${bodySection()}
@@ -632,6 +748,28 @@
       else DL.app.render();
     },
 
+    'ramp-open'() { open('ramp', 'f-addStrength'); },
+    'ramp-close'() {
+      close('act-ramp');
+      DL.app.render();
+    },
+    /* The plan goes and every level stays where it stands: the notice says so, and can put the plan back. */
+    'ramp-remove'() {
+      close();
+      const before = training.clearRamp();
+      if (!before) return DL.app.render();
+      state.notice = { area: 'ramp', text: 'התוכנית בוטלה. הרמות נשארות כמו שהן היום.', undo: 'undo-ramp-remove', undoLabel: 'שחזור', before };
+      DL.app.focus('act-undo');
+      return DL.app.render();
+    },
+    'undo-ramp-remove'() {
+      const before = state.notice && state.notice.before;
+      state.notice = null;
+      DL.app.focus('act-ramp');
+      if (before) training.restoreRamp(before);
+      else DL.app.render();
+    },
+
     'log-open'() { open('log', 'f-kind-strength'); },
     'log-close'() {
       close('act-log');
@@ -713,6 +851,32 @@
       close('act-profile');
       state.notice = null;
       body.update({ heightCm: Math.round(height), targetKg: Math.round(target * 10) / 10, age, basis: draft.basis === 'm' || draft.basis === 'f' ? draft.basis : null });
+      return undefined;
+    },
+
+    ramp(fd) {
+      const draft = {};
+      ['addStrength', 'addRun', 'until'].forEach((key) => { draft[key] = String(fd.get(key) || '').trim(); });
+      const NAMES = { addStrength: 'כוח, רמות להוסיף', addRun: 'ריצה, רמות להוסיף' };
+      const n = {};
+      for (const key of Object.keys(NAMES)) {
+        n[key] = num(draft[key]);
+        if (draft[key] === '' || !Number.isInteger(n[key]) || n[key] < 0 || n[key] > training.RAMP_MOST) {
+          return fail('ramp', `${NAMES[key]}: מספר שלם בין 0 ל-${training.RAMP_MOST}.`, `f-${key}`, draft);
+        }
+      }
+      const plan = training.rampFor({ strength: n.addStrength, run: n.addRun, until: draft.until });
+      if (plan.problem === 'date') return fail('ramp', 'יש לבחור את התאריך שהתוכנית מגיעה אליו.', 'f-until', draft);
+      if (plan.problem === 'past') return fail('ramp', 'התאריך צריך להיות אחרי היום.', 'f-until', draft);
+      if (plan.problem === 'far') return fail('ramp', 'התאריך רחוק מדי: תוכנית נמשכת עד שנתיים.', 'f-until', draft);
+      if (plan.problem === 'same') return fail('ramp', 'אין מה להוסיף: שני המספרים הם 0.', 'f-addStrength', draft);
+      if (plan.problem === 'short') {
+        const adding = plan.total === 1 ? 'כדי להעלות רמה אחת' : `כדי להעלות ${plan.total} רמות, אחת בכל פעם,`;
+        return fail('ramp', `עד ${dayWords(draft.until)} יש ${weeksWords(plan.weeks)}. ${adding} צריך לפחות ${weeksWords(plan.total + 1)}.`, 'f-until', draft);
+      }
+      close('act-ramp');
+      state.notice = { area: 'ramp', text: `התוכנית נשמרה. העלייה הראשונה ב-${dayWords(plan.steps[1].from)}.` };
+      training.setRamp(plan);
       return undefined;
     },
 
