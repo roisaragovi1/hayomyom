@@ -105,12 +105,14 @@
       return {
         today: todayIso(),
         settings: {
-          wake: v.settings.wake, day_end: v.settings.end, rest_weekdays: v.settings.rest,
+          wake: v.settings.wake, day_end: v.settings.end,
+          no_workout_weekdays: v.settings.noTrain, no_work_weekdays: v.settings.noWork,
+          travel_minutes_each_way_to_a_workout: v.settings.travel,
           forecast_town: w.place ? w.place.name : null, forecast_available: w.has,
         },
         this_week: { from: v.week.from, to: v.week.to, still_owed: amounts(v.week.owed), did_not_fit_before_the_week_ends: amounts(v.week.left) },
         next_7_days: v.days.map((d) => ({
-          date: d.iso, rest_day: d.rest,
+          date: d.iso, no_workouts: d.noTrain, no_work: d.noWork,
           rain_expected: d.rain ? d.rain.map((r) => `${String(r.from).padStart(2, '0')}:00-${String(r.to).padStart(2, '0')}:00`) : null,
           items: d.items.map((item) => ({
             kind: item.source === 'plan' ? 'proposed_by_the_app' : item.source === 'calendar' ? 'google_calendar_event' : 'mission',
@@ -121,7 +123,7 @@
           })),
         })),
         next_week_work_minutes_proposed_after_these_days: v.later ? v.later.work : 0,
-        note: 'Proposed items are worked out again each time from the weekly goals, the hours above, what already stands on each day and the rain forecast; they are not saved. rest_weekdays: 0 is Sunday, 6 is Saturday. rain_expected is null when there is no forecast. To fix a proposed item at an hour, add a mission with time and until titled "אימון כוח", "ריצה" or "עבודה": it then counts toward the week\'s goal and holds its hour.',
+        note: 'Proposed items are worked out again each time from the weekly goals, the hours above, what already stands on each day and the rain forecast; they are not saved. Weekdays are numbers: 0 is Sunday, 6 is Saturday. The way to a workout and back is kept free around each workout. rain_expected is null when there is no forecast. To fix a proposed item at an hour, add a mission with time and until titled "אימון כוח", "ריצה" or "עבודה": it then counts toward the week\'s goal and holds its hour.',
       };
     },
     /* Today's menu as the Workouts page shows it. */
@@ -708,7 +710,9 @@
         properties: {
           wake: { type: 'string', description: 'Nothing is laid out before this hour. HH:MM, 24-hour.' },
           day_end: { type: 'string', description: 'Nothing is laid out after this hour. HH:MM, at least two hours after wake.' },
-          rest_weekdays: { type: 'array', items: { type: 'integer' }, description: 'The weekdays with no workouts and no work, as numbers: 0 is Sunday, 6 is Saturday. An empty list means no rest days. At most six days.' },
+          no_workout_weekdays: { type: 'array', items: { type: 'integer' }, description: 'The weekdays no workout is placed on, as numbers: 0 is Sunday, 6 is Saturday. An empty list means a workout may fall on any day. At most six days.' },
+          no_work_weekdays: { type: 'array', items: { type: 'integer' }, description: 'The weekdays no work is placed on, as numbers: 0 is Sunday, 6 is Saturday. An empty list means work may fall on any day. At most six days.' },
+          travel_minutes: { type: 'integer', enum: [0, 15, 30, 45, 60], description: 'How long it takes the owner to get to a workout, in minutes each way. That time is kept free before and after every workout, so a workout never sits right next to a meeting.' },
           town: { type: 'string', description: 'The town for the rain forecast, as the owner wrote it. An empty string removes the town, and the calendar then ignores rain.' },
         },
       },
@@ -719,15 +723,21 @@
         if (given(input.wake)) { next.wake = hour(input.wake, 'wake'); said.push(`השכמה: ${next.wake}`); }
         if (given(input.day_end)) { next.end = hour(input.day_end, 'day_end'); said.push(`סוף היום: ${next.end}`); }
         if (DL.planner.toMin(next.end || now.end) - DL.planner.toMin(next.wake || now.wake) < 120) throw new Bad('day_end must be at least two hours after wake.');
-        if (input.rest_weekdays !== undefined && input.rest_weekdays !== null) {
-          if (!Array.isArray(input.rest_weekdays)) throw new Bad('rest_weekdays must be a list of numbers from 0 (Sunday) to 6 (Saturday).');
-          const rest = Array.from(new Set(input.rest_weekdays.map((n) => whole(n, 'each rest weekday', 0, 6)))).sort();
-          if (rest.length > 6) throw new Bad('At least one weekday has to stay open.');
-          next.rest = rest;
-          said.push(rest.length ? `ימי מנוחה: ${DL.join(rest.map((n) => dates.WEEKDAYS[n]))}` : 'בלי ימי מנוחה');
+        [['no_workout_weekdays', 'noTrain', 'בלי אימונים'], ['no_work_weekdays', 'noWork', 'בלי עבודה']].forEach(([name, key, words]) => {
+          if (input[name] === undefined || input[name] === null) return;
+          if (!Array.isArray(input[name])) throw new Bad(`${name} must be a list of numbers from 0 (Sunday) to 6 (Saturday).`);
+          const list = Array.from(new Set(input[name].map((n) => whole(n, `each weekday in ${name}`, 0, 6)))).sort();
+          if (list.length > 6) throw new Bad(`${name}: at least one weekday has to stay open.`);
+          next[key] = list;
+          said.push(list.length ? `ימים ${words}: ${DL.join(list.map((n) => dates.WEEKDAYS[n]))}` : `אין ימים ${words}`);
+        });
+        if (input.travel_minutes !== undefined && input.travel_minutes !== null) {
+          if (![0, 15, 30, 45, 60].includes(input.travel_minutes)) throw new Bad('travel_minutes must be one of 0, 15, 30, 45 or 60.');
+          next.travel = input.travel_minutes;
+          said.push(next.travel ? `הדרך לאימון: ${next.travel === 60 ? 'שעה' : `${next.travel} דקות`} לכל כיוון` : 'בלי דרך לאימון');
         }
         const town = typeof input.town === 'string' ? input.town.trim().slice(0, 60) : null;
-        if (!said.length && town === null) throw new Bad('Nothing to change: give wake, day_end, rest_weekdays or town.');
+        if (!said.length && town === null) throw new Bad('Nothing to change: give wake, day_end, no_workout_weekdays, no_work_weekdays, travel_minutes or town.');
         /* The town is looked up first, so a town that is not found leaves everything as it was. */
         let found = null;
         if (town) {
@@ -745,7 +755,7 @@
         if (Object.keys(next).length) DL.planner.set(next);
         const saved = DL.planner.settings();
         return {
-          result: { saved: true, wake: saved.wake, day_end: saved.end, rest_weekdays: saved.rest, forecast_town: found ? { name: found.name, region: found.region } : undefined },
+          result: { saved: true, wake: saved.wake, day_end: saved.end, no_workout_weekdays: saved.noTrain, no_work_weekdays: saved.noWork, travel_minutes: saved.travel, forecast_town: found ? { name: found.name, region: found.region } : undefined },
           did: `הגדרות היומן עודכנו. ${said.join(' · ')}`,
         };
       },

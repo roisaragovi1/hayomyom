@@ -72,10 +72,11 @@
       steps: {},
       /* Minutes: 10 hours of work a week, 2 hours a day for oneself. */
       time: { goals: { workWeek: 600, meDay: 120 }, entries: [] },
-      /* The week's own calendar: nothing is placed before `wake` or after `end`, nor on a day listed
-         in `rest` (0 is Sunday). `place` is the town the rain forecast is read for: { name, region, lat, lon },
-         or null until the owner names one. */
-      plan: { wake: '08:00', end: '20:00', rest: [6], place: null },
+      /* The week's own calendar: nothing is placed before `wake` or after `end`. No workout is placed on a
+         day listed in `noTrain`, and no work on a day listed in `noWork` (0 is Sunday). `travel`: how many
+         minutes it takes to get to a workout, and the same to get back. `place` is the town the rain
+         forecast is read for: { name, region, lat, lon }, or null until the owner names one. */
+      plan: { wake: '08:00', end: '20:00', noTrain: [6], noWork: [6], travel: 0, place: null },
       /* How many times the day's menu was swapped for another: { 'YYYY-MM-DD': 2 } */
       menu: { shift: {} },
     };
@@ -117,7 +118,13 @@
     const p = s.plan;
     if (!hour(p.wake)) p.wake = base.plan.wake;
     if (!hour(p.end) || p.end <= p.wake) p.end = p.wake < base.plan.end ? base.plan.end : '23:45';
-    p.rest = Array.isArray(p.rest) ? [...new Set(p.rest.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))] : base.plan.rest;
+    const weekdays = (v) => (Array.isArray(v) ? [...new Set(v.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() : null);
+    /* A save from before there were two lists has one list of rest days, which stood for both. */
+    const rest = weekdays(p.rest);
+    p.noTrain = weekdays(p.noTrain) || rest || base.plan.noTrain;
+    p.noWork = weekdays(p.noWork) || rest || base.plan.noWork;
+    delete p.rest;
+    p.travel = Number.isInteger(p.travel) && p.travel >= 0 && p.travel <= 120 ? p.travel : 0;
     const at = p.place;
     if (!(isObj(at) && str(at.name) && at.name && num(at.lat) && num(at.lon) && Math.abs(at.lat) <= 90 && Math.abs(at.lon) <= 180)) p.place = null;
     else p.place = { name: at.name.slice(0, 60), region: str(at.region) ? at.region.slice(0, 80) : '', lat: at.lat, lon: at.lon };

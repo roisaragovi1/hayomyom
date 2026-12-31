@@ -4,12 +4,16 @@
    nothing is written anywhere, and the proposal is worked out again each time it is shown.
 
    The rules, in the order they bind:
-   1. Nothing before the waking hour, after the day's end, or on a rest day.
+   1. Nothing before the waking hour or after the day's end; no workout on a day the owner keeps
+      free of workouts, and no work on a day kept free of work.
    2. Nothing on top of a meeting or a mission that has an hour.
    3. One workout a day, and never strength on two days in a row.
    4. A workout starts a quarter of an hour after a meeting at the earliest and ends half an hour
       before the next one, and goes to the first dry stretch of the day (both workouts are
       outdoors). A day with no dry stretch is the last choice.
+      The way to a workout and back (the owner's `travel`, in minutes each way) is kept free on top
+      of that, at both ends, and inside the day: with a quarter of an hour's way a workout starts
+      half an hour after a meeting and a quarter of an hour after the waking hour at the earliest.
    5. Work goes to hours of rain first; the rest is spread evenly, in stretches of two hours,
       and no day gets more than twice an even day's share (four hours at the least).
    A meeting or mission titled "אימון…", "ריצה" or "עבודה" counts toward its goal and holds its
@@ -53,13 +57,16 @@
 
   /* ---------- Laying out one week ---------- */
 
-  /* days: consecutive days, each { open: { from, to }, rest, taken, strength, busy: [{ from, to }], wet(hour) }.
+  /* days: consecutive days, each { open: { from, to }, noTrain, noWork, taken, strength, busy: [{ from, to }], wet(hour) }.
+       noTrain / noWork: no workout / no work is placed on the day (`rest` stands for both).
        taken: a workout already stands on the day. strength: that workout is a strength one.
      need: { strength, run, work } still owed (work in minutes).
      before / after: a strength workout stands on the day before the first / after the last.
      cap: the most minutes of work one day is given.
+     travel: minutes to get to a workout, and the same to get back (kept in quarters of an hour).
      Returns { blocks: [{ day, kind, from, to, wet }], left: { strength, run, work } }. */
-  function build({ days, need, before, after, cap }) {
+  function build({ days, need, before, after, cap, travel }) {
+    const way = Math.ceil(Math.max(0, travel || 0) / SLOT);
     const grid = days.map((d) => {
       const busy = new Array(SLOTS).fill(false);
       d.busy.forEach((b) => {
@@ -74,13 +81,14 @@
     /* The first stretch of a day a workout fits in: dry if there is one, else the least rainy. */
     function spot(i, kind) {
       const d = days[i];
-      if (d.rest || d.taken) return null;
+      if (d.rest || d.noTrain || d.taken) return null;
       const n = SIZES[kind] / SLOT;
       let best = null;
-      for (let s = Math.ceil(d.open.from / SLOT); (s + n) * SLOT <= d.open.to; s++) {
+      /* Leaving for it and coming back from it both fall inside the day. */
+      for (let s = Math.ceil(d.open.from / SLOT) + way; (s + n + way) * SLOT <= d.open.to; s++) {
         let ok = true;
         let drops = 0;
-        for (let k = Math.max(0, s - LEAD / SLOT); k < s + n + GAP / SLOT && k < SLOTS; k++) {
+        for (let k = Math.max(0, s - way - LEAD / SLOT); k < s + n + way + GAP / SLOT && k < SLOTS; k++) {
           if (grid[i].busy[k]) { ok = false; break; }
           if (k < s + n && rainy(d, k)) drops += 1;
         }
@@ -128,13 +136,13 @@
       const at = spots[i][kind];
       left[kind] -= 1;
       blocks.push({ day: i, kind, from: at.from, to: at.to, wet: at.drops > 0 });
-      for (let s = at.from / SLOT; s < (at.to + GAP) / SLOT && s < SLOTS; s++) grid[i].held[s] = true;
+      for (let s = Math.max(0, at.from / SLOT - way); s < (at.to + GAP) / SLOT + way && s < SLOTS; s++) grid[i].held[s] = true;
     });
 
     /* Work: the stretch with the most rain in it goes first; without rain, the day that has the
        least work so far, the earliest day, the earliest hour. */
     let owed = up(Math.max(0, need.work), SLOT);
-    const open = days.map((d, i) => i).filter((i) => !days[i].rest && days[i].open.to - days[i].open.from >= BLOCK_MIN);
+    const open = days.map((d, i) => i).filter((i) => !days[i].rest && !days[i].noWork && days[i].open.to - days[i].open.from >= BLOCK_MIN);
     const worked = days.map(() => 0);
     while (owed > 0) {
       const least = Math.min(BLOCK_MIN, owed);
@@ -177,7 +185,7 @@
 
   function settings() {
     const p = store.get().plan;
-    return { wake: p.wake, end: p.end, rest: p.rest.slice(), from: toMin(p.wake), to: toMin(p.end) };
+    return { wake: p.wake, end: p.end, noTrain: p.noTrain.slice(), noWork: p.noWork.slice(), travel: p.travel, from: toMin(p.wake), to: toMin(p.end) };
   }
 
   /* Everything that already stands on a day: calendar events, and missions that have an hour. */
@@ -242,8 +250,10 @@
       const busy = [];
       items.forEach((item) => {
         if (item.allDay || item.done) return;
-        busy.push({ from: item.from, to: item.to });
         const kind = kindOf(item.title);
+        /* A workout that stands in the calendar keeps its way there and back clear of work too. */
+        const way = kind === 'strength' || kind === 'run' ? cfg.travel : 0;
+        busy.push({ from: Math.max(0, item.from - way), to: Math.min(1440, item.to + way) });
         /* Something whose hour has passed is not counted: if it was done, it was recorded. */
         if (!kind || (isToday && item.to <= nowMin)) return;
         item.kind = kind;
@@ -257,7 +267,10 @@
       });
       days.push({
         iso, date: day, isToday, items, busy, taken, strength,
-        rest: cfg.rest.includes(day.getDay()),
+        noTrain: cfg.noTrain.includes(day.getDay()),
+        noWork: cfg.noWork.includes(day.getDay()),
+        /* Nothing at all is placed on it. */
+        rest: cfg.noTrain.includes(day.getDay()) && cfg.noWork.includes(day.getDay()),
         open: { from: isToday ? Math.max(cfg.from, up(nowMin, SLOT)) : cfg.from, to: cfg.to },
         wet: (hour) => (DL.weather ? DL.weather.wet(iso, hour) : null),
       });
@@ -265,8 +278,8 @@
 
     const after = standing(dates.iso(dates.addDays(start, 7))).some((item) => !item.allDay && !item.done && kindOf(item.title) === 'strength');
     /* A week that is nearly over does not get all its hours pushed into its last day. */
-    const cap = Math.min(DAY_MAX, Math.max(DAY_CAP, up((2 * goals.work) / Math.max(1, 7 - cfg.rest.length), STEP)));
-    const built = build({ days, need, before, after, cap });
+    const cap = Math.min(DAY_MAX, Math.max(DAY_CAP, up((2 * goals.work) / Math.max(1, 7 - cfg.noWork.length), STEP)));
+    const built = build({ days, need, before, after, cap, travel: cfg.travel });
     built.blocks.forEach((b) => { days[b.day].items.push({ source: 'plan', kind: b.kind, title: NAMES[b.kind], from: b.from, to: b.to, ends: true, wet: b.wet }); });
     days.forEach((d) => {
       d.items.sort((a, b) => a.from - b.from || a.to - b.to);

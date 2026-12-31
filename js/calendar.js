@@ -106,7 +106,8 @@
     last: new Date(day.getFullYear(), day.getMonth() + 2, 1),
   });
 
-  async function read(value) {
+  /* `adding`: the read is made with the pass for adding, right before events are added (readForAdding). */
+  async function read(value, adding) {
     const { from, to } = span(dates.today());
     const items = [];
     let page = '';
@@ -120,8 +121,18 @@
         fields: 'items(id,summary,status,start,end),nextPageToken',
       });
       if (page) query.set('pageToken', page);
-      const res = await fetch(`${API}?${query}`, { headers: { Authorization: `Bearer ${value}` } });
+      let res;
+      try {
+        res = await fetch(`${API}?${query}`, { headers: { Authorization: `Bearer ${value}` } });
+      } catch (err) {
+        if (adding) throw new Error('load');
+        throw err;
+      }
       if (res.status === 401 || res.status === 403) {
+        if (adding) {
+          addPass = null;
+          throw new Error('refused');
+        }
         pass = null;
         DL.googlePass = null;
         throw new Error('denied');
@@ -162,20 +173,38 @@
     return out;
   }
 
+  /* What was just read becomes what the pages show. */
+  function keep(items) {
+    cache = { at: new Date().toISOString(), events: toEvents(items) };
+    try { localStorage.setItem(KEY, JSON.stringify(cache)); } catch (err) { /* no storage */ }
+  }
+
   /* Connect, or read again: the same steps either way. */
   function sync() {
     if (state.status === 'working' || !clientId() || !onWeb()) return;
     state.status = 'working';
     state.problem = '';
     changed();
-    loadGoogle().then(askPass).then(read).then((items) => {
-      cache = { at: new Date().toISOString(), events: toEvents(items) };
-      try { localStorage.setItem(KEY, JSON.stringify(cache)); } catch (err) { /* no storage */ }
+    loadGoogle().then(askPass).then((value) => read(value)).then((items) => {
+      keep(items);
       state.status = 'idle';
     }, (err) => {
       state.status = 'failed';
       state.problem = err && ['denied', 'blocked', 'load'].includes(err.message) ? err.message : 'read';
     }).then(changed);
+  }
+
+  /* Read the calendar again with the pass for adding, right before several events are added. Whatever
+     reached the calendar another way since the last read is then known, and is not added a second time.
+     One pass serves the read and the adding, so Google's window opens once, from the owner's press.
+     Rejects with denied | scope | blocked | load | refused | read, and then nothing was read. */
+  function readForAdding() {
+    if (!clientId() || !onWeb()) return Promise.reject(new Error('load'));
+    return loadGoogle().then(askAddPass).then(async (value) => {
+      keep(await read(value, true));
+    }, (err) => {
+      throw new Error(err && ['denied', 'scope', 'blocked', 'load'].includes(err.message) ? err.message : 'load');
+    });
   }
 
   /* Add one event to the owner's main calendar: { title, date, from, to } with hours as HH:MM.
@@ -280,6 +309,7 @@
     load: PROBLEMS.load,
     refused: 'Google לא קיבל את ההוספה. אפשר לנסות שוב; אם זה חוזר, כדאי לנתק את היומן ולחבר אותו מחדש בעמוד המשימות.',
     write: 'ההוספה ליומן נכשלה. אפשר לנסות שוב.',
+    read: 'קריאת היומן נכשלה, ולכן לא נוסף דבר. אפשר לנסות שוב.',
   };
 
   DL.calendar = {
@@ -307,6 +337,7 @@
     refresh: sync,
     disconnect,
     add,
+    readForAdding,
     /* True while the event the app added for this mission still stands at the mission's day and hour. */
     holds,
     on: (iso) => shown().filter((e) => e.date === iso).sort(inOrder),

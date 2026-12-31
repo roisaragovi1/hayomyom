@@ -15,12 +15,12 @@
     pin: false, planForm: false, planDraft: null, planError: '', planField: '', planNote: '', planBusy: false,
     /* Adding to Google Calendar: the line being added ('all' while every workout is), the last one that
        failed, and the events added in this visit. batch: how adding every workout at once is going,
-       or went: { done, total, wet, problem, over }. */
+       or went: { reading, done, total, wet, problem, over }. */
     adding: '', addError: null, added: [], batch: null,
   };
   /* Each press on "add every workout" is a run of its own; leaving the adding mode, or the page, ends the run
-     before its next event. batchFlying: an event of such a run is still on its way to Google, and until it
-     lands a new run does not start, so that no workout is added twice. */
+     before its next event. batchFlying: a read or an event of such a run is still on its way to Google, and
+     until it lands a new run does not start, so that no workout is added twice. */
   let batchRun = 0;
   let batchFlying = 0;
   /* Installing to the home screen. offer: the browser's own offer to install, kept until it is asked for
@@ -169,6 +169,8 @@
   const { planner, weather, time } = DL;
   const LATER_SHOWN = 8;
   const WEEKDAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+  /* The ways to a workout the settings offer, in minutes each way. */
+  const TRAVEL = [0, 15, 30, 45, 60];
   const ICONS = { strength: 'workouts', run: 'run', work: 'work' };
   const HOUR = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -220,14 +222,21 @@
     let line = '';
     if (b && !b.over) {
       /* A number never follows the word Google with only a full stop between them: the line would show them swapped. */
-      const sofar = b.done ? `נוספו עד עכשיו ${b.done} מתוך ${b.total}.` : 'ייתכן ש-Google יפתח חלון לאישור.';
-      line = `<p class="notice" role="status" tabindex="-1" data-key="note-batch"><span>מוסיף את האימונים ליומן Google. ${sofar}</span></p>`;
+      let text = 'קורא את היומן לפני ההוספה. ייתכן ש-Google יפתח חלון לאישור.';
+      if (!b.reading) text = `מוסיף את האימונים ליומן Google.${b.done ? ` נוספו עד עכשיו ${b.done} מתוך ${b.total}.` : ''}`;
+      line = `<p class="notice" role="status" tabindex="-1" data-key="note-batch"><span>${esc(text)}</span></p>`;
     } else if (b && b.problem) {
       const why = DL.calendar.explainAdd(b.problem);
       const text = b.done
         ? `${plural(b.done, 'אימון אחד נוסף', 'אימונים נוספו')} מתוך ${b.total}, ואז ההוספה נעצרה. ${why}`
         : why.replace('האירוע לא נוסף', 'האימונים לא נוספו');
       line = `<p class="error" role="alert" tabindex="-1" data-key="note-batch">${ui.icon('alert')}<span>${esc(text)}</span></p>`;
+    } else if (b && !b.total) {
+      /* The calendar, read again, already holds them, or what is left can only go in rain. */
+      const text = !b.wet ? 'היומן נקרא מחדש, ולא נשאר אימון להוסיף.' : b.wet === 1
+        ? 'לא נוסף דבר: באימון שנשאר צפוי גשם, ואפשר להוסיף אותו בנפרד.'
+        : 'לא נוסף דבר: באימונים שנשארו צפוי גשם, ואפשר להוסיף אותם בנפרד.';
+      line = `<p class="notice" role="status" tabindex="-1" data-key="note-batch"><span>${text}</span></p>`;
     } else if (b) {
       const out = !b.wet ? '' : b.wet === 1
         ? ' אימון אחד נשאר בחוץ כי צפוי בו גשם, ואפשר להוסיף אותו בנפרד.'
@@ -329,23 +338,29 @@
     const d = state.planDraft || {};
     const value = (key, fallback) => (key in d ? d[key] : fallback);
     const place = weather.info().place;
-    const rest = 'rest' in d ? d.rest : cfg.rest;
     const busy = state.planBusy;
+    /* Seven chips, one a weekday: the days of `name` that are ticked. */
+    const dayChips = (name, legend) => {
+      const on = name in d ? d[name] : cfg[name];
+      return `<fieldset class="choice">
+        <legend class="field__label">${legend}</legend>
+        <div class="choice__set choice__set--days">${dates.WEEKDAYS.map((short, i) => `<label class="choice__item">
+          <input type="checkbox" name="${name}" value="${i}" data-key="f-${name}-${i}" aria-label="יום ${WEEKDAY_NAMES[i]}"${on.includes(i) ? ' checked' : ''}>
+          <span aria-hidden="true">${short}</span>
+        </label>`).join('')}</div>
+      </fieldset>`;
+    };
     return `<form class="panel stack-top" data-form="plan" novalidate>
       <p class="panel__title">הגדרות היומן</p>
       ${state.planError ? ui.error(state.planError) : ''}
       <div class="panel__grid">
         ${ui.field({ bad: state.planField, label: 'שעת השכמה', name: 'wake', type: 'time', value: value('wake', cfg.wake), attrs: 'required' })}
         ${ui.field({ bad: state.planField, label: 'סוף היום', name: 'end', type: 'time', value: value('end', cfg.end), attrs: 'required' })}
+        ${ui.field({ bad: state.planField, label: 'הדרך לאימון, לכל כיוון', name: 'travel', value: String(value('travel', cfg.travel)), full: true, options: TRAVEL.map((n) => ({ value: String(n), label: n ? (n === 60 ? 'שעה' : `${n} דקות`) : 'אין' })), hint: 'הזמן הזה נשמר פנוי לפני כל אימון ואחריו, כך שאימון לא צמוד לפגישה.' })}
         ${ui.field({ bad: state.planField, label: 'עיר, לתחזית הגשם', name: 'city', value: value('city', place ? place.name : ''), full: true, attrs: 'maxlength="60" autocomplete="off" autocapitalize="off"', hint: 'שם העיר נשלח לשירות מזג האוויר Open-Meteo, כדי למצוא אותה. אפשר להשאיר ריק.' })}
       </div>
-      <fieldset class="choice">
-        <legend class="field__label">ימי מנוחה, בלי אימונים ובלי עבודה</legend>
-        <div class="choice__set choice__set--days">${dates.WEEKDAYS.map((short, i) => `<label class="choice__item">
-          <input type="checkbox" name="rest" value="${i}" data-key="f-rest-${i}" aria-label="יום ${WEEKDAY_NAMES[i]}"${rest.includes(i) ? ' checked' : ''}>
-          <span aria-hidden="true">${short}</span>
-        </label>`).join('')}</div>
-      </fieldset>
+      ${dayChips('noTrain', 'ימים בלי אימונים')}
+      ${dayChips('noWork', 'ימים בלי עבודה')}
       <p class="panel__hint">את היעדים עצמם (אימונים ושעות עבודה בשבוע) מעדכנים בעמוד המשימות.</p>
       ${busy ? '<p class="notice" role="status" tabindex="-1" data-key="note-plan"><span>מחפש את העיר וקורא את התחזית…</span></p>' : ''}
       <div class="panel__actions">
@@ -365,7 +380,8 @@
     const canAdd = c.canAdd;
     const pinnable = planned || (canAdd && v.days.some((d) => d.items.some((item) => item.source === 'mission' && addable(item))));
 
-    const rules = `אימונים ועבודה משובצים בין ${ltr(cfg.wake)} ל-${ltr(cfg.end)}, סביב הפגישות${weather.info().has ? ': אימונים בשעות יבשות, ועבודה קודם כול בשעות של גשם' : ''}.`;
+    const rules = `אימונים ועבודה משובצים בין ${ltr(cfg.wake)} ל-${ltr(cfg.end)}, סביב הפגישות${weather.info().has ? ': אימונים בשעות יבשות, ועבודה קודם כול בשעות של גשם' : ''}.${
+      cfg.travel ? ` לפני כל אימון ואחריו ${cfg.travel === 60 ? 'נשמרת שעה' : `נשמרות ${cfg.travel} דקות`} לדרך.` : ''}`;
     let calendarLine = '';
     if (c.status === 'working') {
       calendarLine = `<p class="section__intro" role="status" tabindex="-1" data-key="act-cal">${c.connected ? 'היומן מתרענן…' : 'מתחבר ליומן. Google פותח חלון משלו לאישור.'}</p>`;
@@ -734,41 +750,50 @@
         DL.app.render();
       });
     },
-    /* Add every workout the week proposes in a dry hour, one after another, as they stand at this press.
-       Google's window opens from the press, once. */
+    /* Add every workout the week proposes in a dry hour, one after another. The calendar is read again first,
+       with the same pass, so the list is the week as it stands in Google at this press: a workout that reached
+       the calendar another way is not added a second time. Google's window opens from the press, once. */
     'cal-add-all'() {
       if (state.adding || batchFlying) return;
-      const all = proposedWorkouts(planner.view());
-      const list = all.filter((w) => !w.wet);
-      if (!list.length) return;
+      if (!proposedWorkouts(planner.view()).some((w) => !w.wet)) return;
       batchRun += 1;
       const run = batchRun;
-      const batch = { done: 0, total: list.length, wet: all.length - list.length, problem: '', over: false };
+      const batch = { reading: true, done: 0, total: 0, wet: 0, problem: '', over: false };
       const onPage = () => document.body.dataset.page === 'profile';
       const going = () => run === batchRun && onPage();
+      let list = [];
       state.adding = 'all';
       state.addError = null;
       state.batch = batch;
       DL.app.focus('note-batch');
       DL.app.render();
+      /* Something of this run is on its way to Google: until it lands, no other run starts. */
+      const flying = (promise) => {
+        batchFlying += 1;
+        return promise.then((value) => { batchFlying -= 1; return value; }, (err) => { batchFlying -= 1; throw err; });
+      };
       const step = (i) => {
         if (i >= list.length || !going()) return Promise.resolve();
         const w = list[i];
-        batchFlying += 1;
-        return DL.calendar.add({ title: w.title, date: w.iso, from: planner.toClock(w.from), to: planner.toClock(w.to) }).then((event) => {
-          batchFlying -= 1;
+        return flying(DL.calendar.add({ title: w.title, date: w.iso, from: planner.toClock(w.from), to: planner.toClock(w.to) })).then((event) => {
           batch.done = i + 1;
           if (going()) {
             state.added.push(event.id);
             DL.app.render();
           }
           return step(i + 1);
-        }, (err) => {
-          batchFlying -= 1;
-          throw err;
         });
       };
-      step(0).catch((err) => { batch.problem = (err && err.message) || 'write'; }).then(() => {
+      flying(DL.calendar.readForAdding()).then(() => {
+        if (!going()) return null;
+        const all = proposedWorkouts(planner.view());
+        list = all.filter((w) => !w.wet);
+        batch.reading = false;
+        batch.total = list.length;
+        batch.wet = all.length - list.length;
+        DL.app.render();
+        return step(0);
+      }).catch((err) => { batch.problem = (err && err.message) || 'write'; }).then(() => {
         if (!going()) {
           /* The run was left in the middle. The last event may have landed since: show the week as it stands,
              unless the settings form is open, where a redraw would empty a field being typed in. */
@@ -834,13 +859,16 @@
   };
 
   const forms = {
-    /* The hours and rest days are saved at once. A new town is looked up first: until it is found
-       the form stays open, and a town that is not found changes nothing. */
+    /* The hours, the way to a workout and the days are saved at once. A new town is looked up first:
+       until it is found the form stays open, and a town that is not found changes nothing. */
     plan(fd) {
+      const weekdays = (name) => fd.getAll(name).map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+      const travel = Number(fd.get('travel'));
       const draft = {
         wake: String(fd.get('wake') || ''), end: String(fd.get('end') || ''),
         city: String(fd.get('city') || '').trim().slice(0, 60),
-        rest: fd.getAll('rest').map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6),
+        travel: TRAVEL.includes(travel) ? travel : planner.settings().travel,
+        noTrain: weekdays('noTrain'), noWork: weekdays('noWork'),
       };
       const problem = (text, field) => {
         state.planError = text;
@@ -852,7 +880,8 @@
       if (!HOUR.test(draft.wake)) return problem('יש לבחור שעת השכמה.', 'f-wake');
       if (!HOUR.test(draft.end)) return problem('יש לבחור מתי היום נגמר.', 'f-end');
       if (planner.toMin(draft.end) - planner.toMin(draft.wake) < 120) return problem('סוף היום צריך להיות שעתיים לפחות אחרי ההשכמה.', 'f-end');
-      if (draft.rest.length === 7) return problem('כשכל הימים הם ימי מנוחה אין מתי לשבץ. צריך להשאיר יום אחד לפחות.', 'f-rest-0');
+      if (draft.noTrain.length === 7) return problem('בלי אף יום לאימונים אין מתי לשבץ אותם. צריך להשאיר יום אחד לפחות.', 'f-noTrain-0');
+      if (draft.noWork.length === 7) return problem('בלי אף יום לעבודה אין מתי לשבץ אותה. צריך להשאיר יום אחד לפחות.', 'f-noWork-0');
       const place = weather.info().place;
       const done = (note) => {
         state.planForm = false;
@@ -863,7 +892,7 @@
         state.planNote = note;
         DL.app.focus('note-plan');
       };
-      const hours = { wake: draft.wake, end: draft.end, rest: draft.rest };
+      const hours = { wake: draft.wake, end: draft.end, travel: draft.travel, noTrain: draft.noTrain, noWork: draft.noWork };
       if (draft.city === (place ? place.name : '')) {
         done('הגדרות היומן נשמרו.');
         planner.set(hours);
@@ -887,7 +916,7 @@
       }, (err) => {
         state.planBusy = false;
         if (document.body.dataset.page !== 'profile') return;
-        problem(`${weather.explain(err && err.message)} השעות וימי המנוחה נשמרו.`, 'f-city');
+        problem(`${weather.explain(err && err.message)} שאר ההגדרות נשמרו.`, 'f-city');
       });
       return undefined;
     },
